@@ -4,8 +4,27 @@ import SwiftUI
 /// 或作为新 Tab；本文件不依赖工程内其它类型，可直接加入 CheryControl target。
 struct AftermarketBoxKeyView: View {
     @ObservedObject private var service = AftermarketBoxKeyService.shared
+    @State private var doorRSSI: Double?
+    @State private var awayRSSI: Double?
+    @State private var calibrating = false
+    @State private var calibrationMessage: String?
 
     private let primaryCommands: [AftermarketBoxKeyService.Command] = [.unlock, .lock]
+
+    private func recordCalibration(isDoor: Bool) {
+        calibrating = true
+        calibrationMessage = "正在采集信号（约 5 秒），请保持站位…"
+        Task {
+            let value = await service.collectCalibrationRSSI()
+            calibrating = false
+            guard let value else {
+                calibrationMessage = "采集失败：未连接盒子或信号数据不足，请连上后重试。"
+                return
+            }
+            if isDoor { doorRSSI = value } else { awayRSSI = value }
+            calibrationMessage = "\(isDoor ? "车门边" : "走开处")信号已记录：\(Int(value)) dBm"
+        }
+    }
 
     var body: some View {
         List {
@@ -21,6 +40,11 @@ struct AftermarketBoxKeyView: View {
                     } else {
                         Button("扫描连接") { service.start() }
                     }
+                }
+                Button {
+                    service.refreshStatus()
+                } label: {
+                    Label("刷新状态", systemImage: "arrow.clockwise")
                 }
                 Toggle("断线自动重连", isOn: $service.autoReconnect)
             }
@@ -49,11 +73,38 @@ struct AftermarketBoxKeyView: View {
                         Text("上锁阈值：\(Int(service.lockThreshold)) dBm（越小走得越远才锁）")
                         Slider(value: $service.lockThreshold, in: -100 ... -50, step: 1)
                     }
-                    Toggle("断开自动上锁（重连补发）", isOn: $service.lockOnDisconnect)
                     Text("后台使用：感应开关保持开启，首次在前台连上一次（记住盒子后后台直连等待）；不要上滑杀掉 App，杀掉后感应必停（iOS 限制）；锁屏/切后台可正常感应。")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                     Text("校准：站在想开锁的距离看当前信号，开锁阈值设为该值附近；走远到想上锁的距离同理。开锁阈值必须强于（大于）上锁阈值。默认 -65 / -85 dBm 待实测。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    Divider()
+                    Text("阈值校准向导").font(.subheadline.bold())
+                    HStack {
+                        Button(doorRSSI.map { "车门边已记录 \(Int($0)) dBm" } ?? "站车门边记录") {
+                            recordCalibration(isDoor: true)
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(!service.isConnected || calibrating)
+                        Button(awayRSSI.map { "走开已记录 \(Int($0)) dBm" } ?? "走开记录") {
+                            recordCalibration(isDoor: false)
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(!service.isConnected || calibrating)
+                    }
+                    Button("按记录自动设置阈值") {
+                        guard let doorRSSI, let awayRSSI else { return }
+                        calibrationMessage = service.applyCalibration(doorRSSI: doorRSSI, awayRSSI: awayRSSI).1
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(doorRSSI == nil || awayRSSI == nil || calibrating)
+                    if let calibrationMessage {
+                        Text(calibrationMessage)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                    Text("先站车门边点记录，再走开到想上锁的距离点记录，最后自动设置（开锁=车门值-3，上锁=走开值+3，间隔至少 10 dB）。")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -71,6 +122,10 @@ struct AftermarketBoxKeyView: View {
             }
 
             Section("响应日志") {
+                ShareLink(item: service.logExportText) {
+                    Label("导出日志", systemImage: "square.and.arrow.up")
+                }
+                .disabled(service.logLines.isEmpty)
                 if service.logLines.isEmpty {
                     Text("暂无日志").foregroundStyle(.secondary)
                 } else {
@@ -83,6 +138,10 @@ struct AftermarketBoxKeyView: View {
             }
         }
         .navigationTitle("蓝牙钥匙")
-        .onAppear { service.start() }
+        .onAppear {
+            // 先以 peripheral.state 为准纠正 stale 显示，再按原行为确保连接在跑。
+            service.refreshStatus()
+            service.start()
+        }
     }
 }
