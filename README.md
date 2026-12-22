@@ -1,9 +1,4 @@
 # 智联车控（云控/蓝牙钥匙版）
-
-**[写在开源这一天](docs/写在开源这一天.md)**
-
-原生 iOS、Android、HarmonyOS 车控客户端及 Home Assistant 示例。支持云端车控，并提供 iOS 和 Android 蓝牙钥匙源码；不包含原项目历史、厂商二进制、个人车辆授权材料或服务器管理工具。
-
 ## iOS
 
 需要 macOS、Xcode 和 iOS 17+。打开 `CheryControl.xcodeproj`，选择 CheryControl Scheme，在 Signing & Capabilities 中设置自己的开发团队和唯一 Bundle ID 后运行。未签名包需自行签名安装。
@@ -11,14 +6,6 @@
 命令行检查：`swift test`。SDK 位于 `sdk/chery-vehicle-sdk`，基于公开上游版本，保留 App 所需的小程序登录兼容补丁。许可证见 SDK 的 LICENSE。
 
 面容二次验证默认开启，取消验证不发送指令。车辆状态缓存仅供展示，不代表实时状态。诊断日志可能包含账号和车辆隐私，分享前应脱敏。
-
-## Android
-
-需要 JDK 17、Android SDK 35。进入 android 目录执行 `./gradlew :app:assembleDebug`。正式签名请使用自己的本机/CI 配置，不包含开发者证书。地图功能需配置自己的地图 Key。Android 默认启用蓝牙钥匙模块。详情见 [Android 蓝牙钥匙](android/bluetooth-key/README.md)。
-
-## HarmonyOS
-
-使用 DevEco Studio 打开 harmony，安装 ohpm 依赖并配置自己的签名；本仓库不包含签名凭据。
 
 ## 范围与验证
 
