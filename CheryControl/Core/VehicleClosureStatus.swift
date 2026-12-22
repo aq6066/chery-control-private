@@ -71,6 +71,11 @@ public struct VehicleClosureReading: Equatable, Sendable, Identifiable {
 public struct VehicleClosureStatus: Equatable, Sendable {
     public let readings: [VehicleClosureReading]
     public var hasUnclosed: Bool { readings.contains { $0.state == .notClosed } }
+    /// 未关的具体部位，如「左前车门、尾箱未关」
+    public var unclosedDetail: String {
+        let names = readings.filter { $0.state == .notClosed }.map(\.title)
+        return names.isEmpty ? "" : names.joined(separator: "、") + "未关"
+    }
     public var hasUnknown: Bool { readings.isEmpty || readings.contains { $0.state == .unknown } }
     public var title: String {
         let kinds = Set(readings.filter { $0.state == .notClosed }.map { $0.kind.rawValue })

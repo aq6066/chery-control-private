@@ -28,7 +28,7 @@ struct WidgetStore: Sendable {
     let directory: URL?
     init(directory: URL? = nil) {
         #if os(iOS)
-        let group = Bundle.main.object(forInfoDictionaryKey: "CheryWidgetAppGroup") as? String ?? "group.cn.local.CheryControl"
+        let group = Bundle.main.object(forInfoDictionaryKey: "CheryWidgetAppGroup") as? String ?? "group.cn.local.CheryControl.w"
         self.directory = directory ?? FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group)
         #else
         self.directory = directory

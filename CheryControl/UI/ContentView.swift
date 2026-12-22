@@ -717,6 +717,25 @@ struct GarageView: View {
             Label(closure.hasUnclosed ? closure.title : "门窗已关闭",
                   systemImage: closure.hasUnclosed ? "exclamationmark.triangle.fill" : "checkmark.shield.fill")
                 .foregroundStyle(closure.hasUnclosed ? theme.statusWarn : Color.green)
+            // 具体哪扇门未关：四门 + 尾箱逐个显示（云端 frontLeftDoor 等单独字段）
+            let doorReadings = closure.readings.filter { $0.kind != .window }
+            if !doorReadings.isEmpty {
+                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                    ForEach(doorReadings) { reading in
+                        VStack(spacing: 2) {
+                            Text(reading.title)
+                                .font(.caption).foregroundStyle(theme.secondaryText)
+                            Text(reading.state == .closed ? "已关好" : reading.label)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(reading.state == .notClosed ? theme.statusWarn
+                                                 : reading.state == .closed ? Color.green : theme.secondaryText)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                        .background(theme.pillSurface, in: RoundedRectangle(cornerRadius: 12))
+                    }
+                }
+            }
             if let windowState = model.snapshot.windowState {
                 Label("车窗：\(windowState)", systemImage: "window.vertical.closed")
                     .foregroundStyle(theme.primaryText)
@@ -794,7 +813,7 @@ struct GarageView: View {
         let closure = VehicleClosureStatus(snapshot: model.snapshot)
         if closure.hasUnclosed {
             HStack(spacing: 8) {
-                Label(closure.title, systemImage: "exclamationmark.triangle.fill")
+                Label(closure.unclosedDetail.isEmpty ? closure.title : closure.unclosedDetail, systemImage: "exclamationmark.triangle.fill")
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(theme.statusWarn)
                     .padding(.horizontal, 9)
@@ -862,10 +881,11 @@ struct GarageView: View {
                 } label: {
                     HStack(spacing: 6) {
                         Text(car.name)
-                            .font(.title.bold())
+                            .font(.system(size: 22, weight: .bold))
                             .foregroundStyle(theme.primaryText)
                             .lineLimit(1)
-                            .minimumScaleFactor(0.8)
+                            .minimumScaleFactor(0.55)
+                            .truncationMode(.tail)
                         Image(systemName: "chevron.down")
                             .font(.caption2.bold())
                             .foregroundStyle(theme.secondaryText)
@@ -879,8 +899,12 @@ struct GarageView: View {
                 .disabled(model.isBusy)
             } else {
                 Text(model.selected?.name ?? "智联车控")
-                    .font(.title.bold())
+                    .font(.system(size: 22, weight: .bold))
                     .foregroundStyle(theme.primaryText)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.55)
+                    .truncationMode(.tail)
+                    .layoutPriority(1)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
                     .background(theme.pillSurface, in: Capsule())
@@ -1384,7 +1408,6 @@ struct ProfileTabView: View {
     @AppStorage("chery.ownerNickname") private var ownerNickname = ""
     @State private var editingNickname = false
     @State private var nicknameDraft = ""
-    @State private var qqGroupCopiedAlert = false
 
     var body: some View {
         let theme = StudioTheme(scheme: colorScheme)
@@ -1628,6 +1651,20 @@ struct ProfileTabView: View {
                             Divider().overlay(theme.divider).padding(.leading, 58)
 
                             NavigationLink {
+                                WidgetHelpView()
+                            } label: {
+                                StudioNavRow(
+                                    icon: "square.grid.2x2.fill",
+                                    iconBg: Color(red: 0.35, green: 0.56, blue: 0.98),
+                                    title: "桌面小组件",
+                                    subtitle: "添加组件 · 同步车辆与车况",
+                                    theme: theme
+                                )
+                            }
+
+                            Divider().overlay(theme.divider).padding(.leading, 58)
+
+                            NavigationLink {
                                 DiagnosticView()
                             } label: {
                                 StudioNavRow(
@@ -1640,23 +1677,6 @@ struct ProfileTabView: View {
                             }
 
                             Divider().overlay(theme.divider).padding(.leading, 58)
-
-                            #if BLUETOOTH_KEYS_ENABLED
-                            // 日常只保留一个钥匙入口，由页面按本机状态引导领取或连接。
-                            NavigationLink {
-                                SelfKeyView()
-                            } label: {
-                                StudioNavRow(
-                                    icon: "key.horizontal.fill",
-                                    iconBg: theme.statusReady,
-                                    title: "数字钥匙",
-                                    subtitle: "连接车辆 · 配对与连接状态",
-                                    theme: theme
-                                )
-                            }
-
-                            Divider().overlay(theme.divider).padding(.leading, 58)
-                            #endif
 
                             NavigationLink {
                                 AppUpdateView()
@@ -1683,40 +1703,10 @@ struct ProfileTabView: View {
                                     theme: theme
                                 )
                             }
-
-                            Divider().overlay(theme.divider).padding(.leading, 58)
-
-                            Button {
-                                openQQGroup()
-                            } label: {
-                                StudioNavRow(
-                                    icon: "bubble.left.and.bubble.right.fill",
-                                    iconBg: Color(red: 0.14, green: 0.65, blue: 0.96),
-                                    title: "加入交流群",
-                                    subtitle: "QQ 群 1083468881 · 车友反馈与交流",
-                                    theme: theme
-                                )
-                            }
                         }
                         .background(theme.dockSurface, in: RoundedRectangle(cornerRadius: 20))
                         .overlay(RoundedRectangle(cornerRadius: 20).stroke(theme.borderGradient, lineWidth: 1))
                         .shadow(color: theme.cardShadow, radius: 10, y: 4)
-
-                        Text("支持与交流")
-                            .font(.subheadline.weight(.semibold)).foregroundStyle(theme.secondaryText).padding(.horizontal, 4)
-                        VStack(spacing: 0) {
-                            NavigationLink { VehicleReportsView() } label: {
-                                StudioNavRow(icon: "car.side", iconBg: theme.accent, title: "蓝牙钥匙实测库", subtitle: "查看车型、年款和配置，分享你的实测", theme: theme)
-                            }
-                            Divider().overlay(theme.divider).padding(.leading, 58)
-                            NavigationLink { AuthorSponsorView() } label: {
-                                StudioNavRow(icon: "cup.and.saucer.fill", iconBg: theme.accent, title: "打赏我", subtitle: "App 完全免费，支持完全自愿", theme: theme)
-                            }
-                            Divider().overlay(theme.divider).padding(.leading, 58)
-                            FollowAuthorButton().padding(16).frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        .background(theme.dockSurface, in: RoundedRectangle(cornerRadius: 20))
-                        .overlay(RoundedRectangle(cornerRadius: 20).stroke(theme.borderGradient, lineWidth: 1))
 
                         // Logout Card
                         Button {
@@ -1747,25 +1737,6 @@ struct ProfileTabView: View {
                 Button("取消", role: .cancel) {}
             } message: {
                 Text("留空将默认显示当前车辆名称。")
-            }
-            .alert("已复制 QQ 群号", isPresented: $qqGroupCopiedAlert) {
-                Button("知道了", role: .cancel) {}
-            } message: {
-                Text("未检测到手机 QQ，已为你复制群号 1083468881，可打开 QQ 搜索加入。")
-            }
-        }
-    }
-
-    private func openQQGroup() {
-        let groupNumber = "1083468881"
-        let urlString = "mqqapi://card/show_pslcard?src_type=internal&version=1&uin=\(groupNumber)&card_type=group&source=qrcode"
-        guard let url = URL(string: urlString) else { return }
-        UIApplication.shared.open(url) { opened in
-            if !opened {
-                UIPasteboard.general.string = groupNumber
-                Task { @MainActor in
-                    qqGroupCopiedAlert = true
-                }
             }
         }
     }
