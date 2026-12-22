@@ -147,5 +147,7 @@ struct CheryAppShortcuts: AppShortcutsProvider {
         AppShortcut(intent: GetVehicleStatusIntent(), phrases: ["用\(.applicationName)查询车况", "\(.applicationName)车辆状态"], shortTitle: "查询车况", systemImageName: "car.side.fill")
         AppShortcut(intent: ControlVehicleIntent(), phrases: ["用\(.applicationName)\(\.$action)", "用\(.applicationName)执行\(\.$action)"], shortTitle: "控制车辆", systemImageName: "car.side")
         AppShortcut(intent: QueryVehicleReceiptIntent(), phrases: ["用\(.applicationName)查询车控回执"], shortTitle: "查询回执", systemImageName: "clock.arrow.circlepath")
+        AppShortcut(intent: BoxKeyUnlockIntent(), phrases: ["用\(.applicationName)蓝牙开锁"], shortTitle: "蓝牙开锁", systemImageName: "lock.open.fill")
+        AppShortcut(intent: BoxKeyLockIntent(), phrases: ["用\(.applicationName)蓝牙关锁"], shortTitle: "蓝牙关锁", systemImageName: "lock.fill")
     }
 }
