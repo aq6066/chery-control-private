@@ -22,11 +22,7 @@ struct AftermarketBoxKeyView: View {
                         Button("扫描连接") { service.start() }
                     }
                 }
-                Toggle("写入方式 withResponse", isOn: $service.writeWithResponse)
                 Toggle("断线自动重连", isOn: $service.autoReconnect)
-                Text("默认 withoutResponse（官方写法，实测直发成功）。")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
             }
 
             Section("感应模式") {
