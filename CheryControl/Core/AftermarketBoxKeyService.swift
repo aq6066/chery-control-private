@@ -35,7 +35,7 @@ final class AftermarketBoxKeyService: NSObject, ObservableObject {
 
     enum Command: String, CaseIterable, Identifiable {
         case unlock, lock, trunk, findCar, windowsUp, windowsDown
-        case startEngine, stopEngine, leftDoor, rightDoor, queryStatus
+        case startEngine, stopEngine, leftDoor, rightDoor
 
         var id: String { rawValue }
 
@@ -51,7 +51,6 @@ final class AftermarketBoxKeyService: NSObject, ObservableObject {
             case .stopEngine: return "熄火"
             case .leftDoor: return "左电动车门"
             case .rightDoor: return "右电动车门"
-            case .queryStatus: return "状态查询"
             }
         }
 
@@ -60,15 +59,15 @@ final class AftermarketBoxKeyService: NSObject, ObservableObject {
             switch self {
             case .startEngine: return Self.frame(command: 0x01)
             case .stopEngine:  return Self.frame(command: 0x02)
-            case .lock:        return Self.frame(command: 0x03)
-            case .unlock:      return Self.frame(command: 0x04)
+            // 2026-12-22 车边实测：2403=开锁、2404=关锁（官方日志标签为准）
+            case .unlock:      return Self.frame(command: 0x03)
+            case .lock:        return Self.frame(command: 0x04)
             case .trunk:       return Self.frame(command: 0x05)
             case .findCar:     return Self.frame(command: 0x06)
             case .leftDoor:    return Self.frame(command: 0x07, sub: 0x01)
             case .rightDoor:   return Self.frame(command: 0x07, sub: 0x02)
             case .windowsUp:   return Self.frame(command: 0x07, sub: 0x03)
             case .windowsDown: return Self.frame(command: 0x07, sub: 0x04)
-            case .queryStatus: return Self.frame(command: 0x10)
             }
         }
 
@@ -79,8 +78,8 @@ final class AftermarketBoxKeyService: NSObject, ObservableObject {
 
     @Published private(set) var state: State = .idle
     @Published private(set) var logLines: [String] = []
-    /// 写类型未实测：默认 withResponse，界面可切换为 withoutResponse 对照测试。
-    @Published var writeWithResponse: Bool = true
+    /// 写类型：官方恒 withoutResponse，2026-12-22 实测 withoutResponse 直发成功；保留开关对照。
+    @Published var writeWithResponse: Bool = false
     @Published var autoReconnect: Bool = true
 
     // MARK: 感应模式（RSSI 自动开锁/上锁）
@@ -367,7 +366,7 @@ extension AftermarketBoxKeyService: CBPeripheralDelegate {
             self.state = .connected(peripheral.name ?? self.namePrefix)
             self.log("就绪，可发送命令")
             self.startRSSIPolling()
-            self.send(.queryStatus)
+            // 2410 是认证帧不是状态查询，认证不强制（2026-12-22 实测），连接后不发
         }
     }
 
