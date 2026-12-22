@@ -25,7 +25,7 @@ struct HomeQuickActionsSettingsView: View {
                     } label: {
                         VStack(alignment: .leading, spacing: 4) {
                             Label(item.title, systemImage: item.action?.icon ?? "app")
-                            Text(item.displayVehicleName + " · " + String(item.vehicleID.suffix(4)) + " · " + (item.provider?.title ?? "")).font(.caption).foregroundStyle(.secondary)
+                            Text(subtitle(for: item)).font(.caption).foregroundStyle(.secondary)
                         }
                     }
                 }.onMove { items.move(fromOffsets: $0, toOffset: $1); persist() }
@@ -43,6 +43,17 @@ struct HomeQuickActionsSettingsView: View {
         }.navigationTitle("桌面快捷操作").toolbar { EditButton() }
             .onAppear { items = store.load(); enabled = store.enabled; showsVehicleName = store.showsVehicleName }
             .alert("无法保存", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) { Button("好") {} } message: { Text(failure ?? "") }
+    }
+    private func subtitle(for item: HomeQuickAction) -> String {
+        let name: String = item.displayVehicleName
+        let suffix: String = String(item.vehicleID.suffix(4))
+        let providerTitle: String = item.provider?.title ?? ""
+        var result: String = name
+        result += " · "
+        result += suffix
+        result += " · "
+        result += providerTitle
+        return result
     }
     private func refresh() { HomeQuickActionCoordinator.shared.synchronize(model: model) }
     private func persist() {
