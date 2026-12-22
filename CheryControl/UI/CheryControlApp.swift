@@ -21,6 +21,10 @@ import UIKit
         #if BLUETOOTH_KEYS_ENABLED
         IngeekVendorBridge.installCrashGuard()
         #endif
+        // 后装盒子感应模式：开启时随 App 启动开始扫描/连接，后台靠 bluetooth-central 保活。
+        if UserDefaults.standard.bool(forKey: "aftermarket.proximity.enabled") {
+            Task { @MainActor in AftermarketBoxKeyService.shared.start() }
+        }
         // 每个会话记一条启动记录：用户来反馈时，至少能知道日志是哪一版、什么时候的。
         DiagnosticLog.shared.record("app.launch", [
             "version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown",
