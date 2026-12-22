@@ -5,10 +5,7 @@ import SwiftUI
 struct AftermarketBoxKeyView: View {
     @ObservedObject private var service = AftermarketBoxKeyService.shared
 
-    private let primaryCommands: [AftermarketBoxKeyService.Command] =
-        [.unlock, .lock, .trunk, .findCar, .windowsUp, .windowsDown]
-    private let secondaryCommands: [AftermarketBoxKeyService.Command] =
-        [.startEngine, .stopEngine, .leftDoor, .rightDoor]
+    private let primaryCommands: [AftermarketBoxKeyService.Command] = [.unlock, .lock]
 
     var body: some View {
         List {
@@ -27,7 +24,7 @@ struct AftermarketBoxKeyView: View {
                 }
                 Toggle("写入方式 withResponse", isOn: $service.writeWithResponse)
                 Toggle("断线自动重连", isOn: $service.autoReconnect)
-                Text("写类型未实测：开锁无反应时切换此开关再试。")
+                Text("默认 withoutResponse（官方写法，实测直发成功）。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
@@ -71,10 +68,6 @@ struct AftermarketBoxKeyView: View {
                             .buttonStyle(.borderedProminent)
                             .disabled(!service.isConnected)
                     }
-                }
-                ForEach(secondaryCommands) { command in
-                    Button(command.title) { service.send(command) }
-                        .disabled(!service.isConnected)
                 }
             }
 
