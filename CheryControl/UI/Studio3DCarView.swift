@@ -117,7 +117,9 @@ struct Studio3DCarView: View {
                     }
                 }
             }
-            .frame(maxHeight: 235)
+            // 确定高度：ScrollView 里 GeometryReader 只有 maxHeight 拿不到高度提案会塌陷，
+            // 车辆图缩成小点、胎压卡按塌陷高度定位重叠。只给高度，图与胎压卡原样。
+            .frame(height: 235)
 
             Text("更新于 \(updatedAt)")
                 .font(.system(size: 10))

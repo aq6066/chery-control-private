@@ -1,7 +1,7 @@
 import AppIntents
 import Foundation
 
-/// 后装蓝牙钥匙盒子快捷指令（桌面小组件当前被 WIDGETS_DISABLED 排除、
+/// 后装蓝牙钥匙盒子快捷指令（桌面小组件为云端车控组件、
 /// 主 App 用 NoWidgets entitlements 且未嵌入小组件扩展，故只做 App Intents；
 /// 用户可把快捷指令添加到主屏幕，效果接近小组件按钮）。
 /// 执行时确保蓝牙服务在跑，等连上盒子（最多约 8 秒）再发帧。

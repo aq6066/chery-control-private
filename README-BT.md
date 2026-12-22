@@ -61,4 +61,4 @@
 - 自动发布 workflow：本地新增 `.github/workflows/release.yml`（tag `v*` 触发，macos-26-intel 编译未签名 IPA，softprops/action-gh-release 建 Release 上传）。**只写本地未上传**；Muse GitHub App 无 workflows 权限，需用户手动粘贴到 GitHub 才生效。
 
 ## 桌面小组件（2026-12-22 启用）
-主 App 已去掉 WIDGETS_DISABLED、entitlements 换回 Config/CheryApp.entitlements（App Group group.cn.local.CheryControl.w），CheryWidgets（cn.local.CheryControl.w.widgets）已嵌入主 App。组件显示续航/油量/锁状态并带可配置控车按钮，数据经 App Group 共享、主 App 刷新车况时写入并 reload timeline。设置页「桌面小组件」可同步车辆。签名注意：小组件是独立扩展，免费签名多占一个 App ID 名额，主 App 与组件需分别匹配各自 Bundle ID 的描述文件且保留同一 App Group，否则组件无车况数据。
+主 App 已去掉 WIDGETS_DISABLED、entitlements 换回 Config/CheryApp.entitlements（App Group group.f6ec5d42554c0b3a.1（用户证书描述文件授权组）），CheryWidgets（cn.local.CheryControl.w.widgets）已嵌入主 App。组件显示续航/油量/锁状态并带可配置控车按钮，数据经 App Group 共享、主 App 刷新车况时写入并 reload timeline。设置页「桌面小组件」可同步车辆。签名注意：小组件是独立扩展，免费签名多占一个 App ID 名额，主 App 与组件需分别匹配各自 Bundle ID 的描述文件且保留同一 App Group，否则组件无车况数据。
