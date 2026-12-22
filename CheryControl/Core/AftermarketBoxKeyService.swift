@@ -2,6 +2,7 @@ import Foundation
 import CoreBluetooth
 import Combine
 import UIKit
+import UserNotifications
 
 /// 后装蓝牙钥匙盒子（51CarKey / Nordic UART Service）控制服务。
 /// 协议来源：掌车帝 1.5.3 脱壳 IPA 静态逆向（见 README-BT.md）。
@@ -69,7 +70,8 @@ final class AftermarketBoxKeyService: NSObject, ObservableObject {
     // 须车边用设置页实时 RSSI 校准。滞回（开锁强于上锁）+ 防抖 + 冷却防反复开关。
     @Published var proximityEnabled: Bool = UserDefaults.standard.bool(forKey: "aftermarket.proximity.enabled") {
         didSet { UserDefaults.standard.set(proximityEnabled, forKey: "aftermarket.proximity.enabled")
-                 if proximityEnabled { start() } ; resetProximityCounters() }
+                 if proximityEnabled { start(); requestNotificationAuthorizationIfNeeded() }
+                 resetProximityCounters() }
     }
     @Published var unlockThreshold: Double = (UserDefaults.standard.object(forKey: "aftermarket.proximity.unlockRSSI") as? Double) ?? -65 {
         didSet { UserDefaults.standard.set(unlockThreshold, forKey: "aftermarket.proximity.unlockRSSI") }
@@ -77,22 +79,46 @@ final class AftermarketBoxKeyService: NSObject, ObservableObject {
     @Published var lockThreshold: Double = (UserDefaults.standard.object(forKey: "aftermarket.proximity.lockRSSI") as? Double) ?? -85 {
         didSet { UserDefaults.standard.set(lockThreshold, forKey: "aftermarket.proximity.lockRSSI") }
     }
-    @Published var lockOnDisconnect: Bool = UserDefaults.standard.bool(forKey: "aftermarket.proximity.lockOnDisconnect") {
-        didSet { UserDefaults.standard.set(lockOnDisconnect, forKey: "aftermarket.proximity.lockOnDisconnect") }
-    }
     /// 当前 RSSI（滑动平均后），nil = 未连接/未读到。设置页实时显示供校准。
     @Published private(set) var currentRSSI: Double?
     /// 感应状态机记录的锁状态，避免重复发帧。nil = 未知（首次满足条件即发）。
-    @Published private(set) var proximityLocked: Bool?
+    /// 持久化：断线/重连/状态恢复/App 被系统回收重拉后不重置，
+    /// 否则离车阈值上锁后重连会因状态未知再锁一次（2026-12-22 实测锁两次）。
+    @Published private(set) var proximityLocked: Bool? = {
+        let d = UserDefaults.standard
+        return d.object(forKey: "aftermarket.proximity.locked") == nil
+            ? nil : d.bool(forKey: "aftermarket.proximity.locked")
+    }() {
+        didSet {
+            if let proximityLocked {
+                UserDefaults.standard.set(proximityLocked, forKey: "aftermarket.proximity.locked")
+                UserDefaults.standard.set(Date().timeIntervalSince1970,
+                                          forKey: "aftermarket.proximity.lockedAt")
+            }
+        }
+    }
 
     private var rssiSamples: [Double] = []
     private var rssiTimer: DispatchSourceTimer?
     private var nearCount = 0      // 连续满足开锁条件的采样数
     private var farCount = 0       // 连续满足上锁条件的采样数
-    private var lastProximityActionAt: Date = .distantPast
-    private var pendingLockOnReconnect = false
-    private let proximityDebounceSamples = 3   // 1 秒采样 × 3 ≈ 持续 3 秒
-    private let proximityCooldown: TimeInterval = 10
+    private var lastProximityActionAt: Date = {
+        let t = UserDefaults.standard.double(forKey: "aftermarket.proximity.lastActionAt")
+        return t > 0 ? Date(timeIntervalSince1970: t) : .distantPast
+    }()
+    private var lastProximityCommand: Command? = {
+        UserDefaults.standard.string(forKey: "aftermarket.proximity.lastAction")
+            .flatMap(Command.init(rawValue:))
+    }()
+    // 感应判定：第 22 次包参数（1 秒采样 + 5 点平均 + 连续 3 次）。
+    // 2026-12-22 用户复测开锁延迟可接受，提速改动已还原，不要再改。
+    private let unlockDebounceSamples = 3
+    private let lockDebounceSamples = 3
+    private let proximityCooldown: TimeInterval = 30  // 同方向 30 秒内不重发
+    // 感应关锁后确认：延迟 20 秒给车况上云时间，再刷新车辆状态核对 isLocked。
+    private let lockConfirmationDelay: TimeInterval = 20
+    private var lockConfirmationTask: Task<Void, Never>?
+    private var lockConfirmationGeneration = 0  // 同一次关锁只查一次/只通知一次
 
     private let serviceUUID = CBUUID(string: "6E400001-B5A3-F393-E0A9-E50E24DCCA9E")
     private let rxUUID = CBUUID(string: "6E400002-B5A3-F393-E0A9-E50E24DCCA9E")
@@ -133,6 +159,57 @@ final class AftermarketBoxKeyService: NSObject, ObservableObject {
         if central?.state == .poweredOn { scanOrReconnect() }
     }
 
+    /// 以 peripheral.state / central 状态为准重新核对连接状态，纠正 stale 显示。
+    /// 背景（2026-12-22 用户截图）：页面显示「已连接」但当前信号「未连接」——
+    /// state 只在发现特征时置 connected，之后 onAppear/回前台都因 isConnected
+    /// 直接返回、readRSSI 报错又被静默吞掉，断线后无人复核。
+    /// 页面出现、App 回前台、用户点「刷新状态」时调用。
+    func refreshStatus() {
+        ensureCentral()
+        guard let central else { return }
+        guard central.state == .poweredOn else {
+            if state != .bluetoothOff { log("刷新状态：蓝牙不可用，纠正为未连接") }
+            cleanupConnection()
+            state = .bluetoothOff
+            return
+        }
+        guard let peripheral else {
+            // 无外设对象却显示已连接/连接中：stale，纠正后按设置重连。
+            if isConnected {
+                log("刷新状态：无外设对象但显示已连接，纠正为未连接")
+                stopRSSIPolling()
+                state = .idle
+            }
+            if (autoReconnect || proximityEnabled), !userDisconnected { scanOrReconnect() }
+            return
+        }
+        switch peripheral.state {
+        case .connected:
+            if rxCharacteristic == nil {
+                // 连着但特征没就绪（如状态恢复后）：重新发现服务，别显示已连接。
+                state = .connecting(peripheral.name ?? namePrefix)
+                peripheral.discoverServices([serviceUUID])
+                log("刷新状态：外设已连接但特征未就绪，重新发现服务")
+            } else {
+                state = .connected(peripheral.name ?? namePrefix)
+                startRSSIPolling()
+                peripheral.readRSSI()
+                log("刷新状态：确认已连接 \(peripheral.name ?? namePrefix)")
+            }
+        case .connecting:
+            state = .connecting(peripheral.name ?? namePrefix)
+            log("刷新状态：连接中")
+        case .disconnecting, .disconnected:
+            let wasConnected = isConnected
+            cleanupConnection()
+            state = .idle
+            log("刷新状态：实际已断开\(wasConnected ? "（此前显示已连接，已纠正）" : "")")
+            if (autoReconnect || proximityEnabled), !userDisconnected { scanOrReconnect() }
+        @unknown default:
+            log("刷新状态：未知外设状态 \(peripheral.state.rawValue)")
+        }
+    }
+
     /// 优先直连已知盒子（后台可用：connect 挂起等待设备出现，出现即唤醒 App），
     /// 没有已知设备才扫描。
     func scanOrReconnect() {
@@ -141,6 +218,7 @@ final class AftermarketBoxKeyService: NSObject, ObservableObject {
             return
         }
         if isConnected { return }
+        if case .connecting = state { return }  // 已在直连挂起，避免重复 connect
         userDisconnected = false
         if let id = knownPeripheralID,
            let known = central.retrievePeripherals(withIdentifiers: [id]).first {
@@ -171,21 +249,24 @@ final class AftermarketBoxKeyService: NSObject, ObservableObject {
                                    options: [CBCentralManagerScanOptionAllowDuplicatesKey: false])
     }
 
-    /// 进后台：若感应开启且未连接，切到后台可用的直连挂起/服务 UUID 扫描；
-    /// 回前台同理确保扫描/连接在跑。
+    /// 进后台：若感应开启且未连接，切到后台可用的直连挂起/服务 UUID 扫描。
+    /// 回前台：无条件刷新状态（此前因 isConnected 直接返回，stale「已连接」
+    /// 永远纠正不了，2026-12-22 用户截图），刷新内部按设置决定是否重连。
     private func observeAppState() {
         let center = NotificationCenter.default
-        for name in [UIApplication.didEnterBackgroundNotification,
-                     UIApplication.willEnterForegroundNotification] {
-            backgroundObservers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                Task { @MainActor in
-                    guard let self, self.proximityEnabled, !self.userDisconnected, !self.isConnected,
-                          self.central?.state == .poweredOn else { return }
-                    self.central?.stopScan()
-                    self.scanOrReconnect()
-                }
-            })
-        }
+        backgroundObservers.append(center.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.proximityEnabled, !self.userDisconnected, !self.isConnected,
+                      self.central?.state == .poweredOn else { return }
+                self.central?.stopScan()
+                self.scanOrReconnect()
+            }
+        })
+        backgroundObservers.append(center.addObserver(
+            forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.refreshStatus() }
+        })
     }
 
     func disconnect() {
@@ -196,9 +277,17 @@ final class AftermarketBoxKeyService: NSObject, ObservableObject {
         log("已断开")
     }
 
-    func send(_ command: Command) {
-        guard let peripheral, let rxCharacteristic, isConnected else {
+    enum SendReason: String {
+        case manual = "手动"
+        case proximityThreshold = "感应阈值"
+        case lockRetry = "关锁未确认补发"
+    }
+
+    func send(_ command: Command, reason: SendReason = .manual) {
+        guard let peripheral, let rxCharacteristic, isConnected,
+              peripheral.state == .connected else {
             log("未连接，无法发送「\(command.title)」")
+            refreshStatus()  // 显示与实际脱节时顺手纠正
             return
         }
         // 官方 App 有防抖，细节未逆；这里取 400ms。
@@ -210,10 +299,187 @@ final class AftermarketBoxKeyService: NSObject, ObservableObject {
         lastCommandAt = now
         if command == .lock { proximityLocked = true }
         if command == .unlock { proximityLocked = false }
+        if reason == .proximityThreshold {
+            lastProximityActionAt = now
+            lastProximityCommand = command
+            UserDefaults.standard.set(now.timeIntervalSince1970,
+                                      forKey: "aftermarket.proximity.lastActionAt")
+            UserDefaults.standard.set(command.rawValue,
+                                      forKey: "aftermarket.proximity.lastAction")
+        }
         let data = Data(command.frame)
         let type: CBCharacteristicWriteType = .withoutResponse // 官方恒 withoutResponse，实测直发成功
         peripheral.writeValue(data, for: rxCharacteristic, type: type)
-        log("发送 \(command.title)：\(Self.hex(data))")
+        log("发送 \(command.title)（原因：\(reason.rawValue)）：\(Self.hex(data))")
+        // 只限感应关锁：发出后延迟刷新车况确认是否真锁上，未确认发本地通知。
+        // 手动关锁不触发；期间若又开锁（走回车边），取消待确认，避免误报。
+        if command == .lock, reason == .proximityThreshold {
+            scheduleLockConfirmation(lockSentAt: now)
+        } else if command == .unlock {
+            cancelLockConfirmation(reason: "已开锁")
+        }
+    }
+
+    // MARK: 感应关锁后状态确认
+
+    private func scheduleLockConfirmation(lockSentAt: Date, isRetry: Bool = false) {
+        lockConfirmationTask?.cancel()
+        lockConfirmationGeneration += 1
+        let generation = lockConfirmationGeneration
+        log("\(isRetry ? "补发关锁" : "感应关锁")已发出，\(Int(lockConfirmationDelay)) 秒后刷新车况确认关锁状态")
+        lockConfirmationTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(self?.lockConfirmationDelay ?? 20))
+            guard let self, !Task.isCancelled,
+                  generation == self.lockConfirmationGeneration else { return }
+            await self.confirmProximityLock(lockSentAt: lockSentAt, generation: generation, isRetry: isRetry)
+        }
+    }
+
+    private func cancelLockConfirmation(reason: String) {
+        guard lockConfirmationTask != nil else { return }
+        lockConfirmationTask?.cancel()
+        lockConfirmationTask = nil
+        lockConfirmationGeneration += 1
+        log("感应关锁确认已取消（\(reason)）")
+    }
+
+    /// 关锁未确认时自动补发一次并再次延迟确认；已补发过（isRetry）不再补。
+    /// 返回 true = 已补发并安排二次确认，本轮不要发通知。
+    private func retryLockOnce(generation: Int) -> Bool {
+        guard generation == lockConfirmationGeneration else { return false }
+        guard isConnected else {
+            log("感应关锁未确认，但盒子未连接，无法补发关锁帧")
+            return false
+        }
+        log("感应关锁未确认，自动补发一次关锁帧")
+        send(.lock, reason: .lockRetry)
+        scheduleLockConfirmation(lockSentAt: Date(), isRetry: true)
+        return true
+    }
+
+    private func confirmProximityLock(lockSentAt: Date, generation: Int, isRetry: Bool) async {
+        defer { if generation == lockConfirmationGeneration { lockConfirmationTask = nil } }
+        let model = AppModel.shared
+        guard model.loggedIn, !model.isDemo else {
+            if !isRetry, retryLockOnce(generation: generation) { return }
+            log("感应关锁确认：App 未登录真实账号，无法获取车辆状态，发通知提醒")
+            await notifyLockUnconfirmed(generation: generation,
+                                        detail: "无法获取车辆状态（App 未登录），请检查车辆是否已关锁。")
+            return
+        }
+        // 用 App 内已有刷新机制（AppModel.refresh），不另造请求。
+        // refresh 在 isBusy 时直接返回，故等空闲后重试，最多约 15 秒。
+        for attempt in 0..<4 {
+            await model.refresh()
+            if !model.isBusy { break }
+            if attempt < 3 { try? await Task.sleep(for: .seconds(5)) }
+            guard generation == lockConfirmationGeneration else { return }
+        }
+        guard generation == lockConfirmationGeneration else { return }
+        let snapshot = model.snapshot
+        let stateDate = VehicleDataAge.date(snapshot.updatedAt)
+        // 确认标准：车况显示已锁，且车况时间不早于关锁指令（容 60 秒时钟差），
+        // 否则可能是关锁前的旧快照，不能算确认。
+        if snapshot.isLocked == true, let stateDate,
+           stateDate >= lockSentAt.addingTimeInterval(-60) {
+            log("感应关锁确认：车辆状态已显示关锁，不发通知")
+        } else if snapshot.isLocked == false {
+            log("感应关锁确认：刷新后车辆状态仍为未关锁\(isRetry ? "（补发后仍未确认）" : "")")
+            if !isRetry, retryLockOnce(generation: generation) { return }
+            await notifyLockUnconfirmed(generation: generation,
+                                        detail: "感应关锁\(isRetry ? "并补发一次" : "")后车辆状态未显示关锁，请检查车辆是否已锁好。")
+        } else {
+            log("感应关锁确认：刷新后关锁状态未知或车况未更新\(isRetry ? "（补发后仍未确认）" : "")")
+            if !isRetry, retryLockOnce(generation: generation) { return }
+            await notifyLockUnconfirmed(generation: generation,
+                                        detail: "感应关锁\(isRetry ? "并补发一次" : "")后未能确认车辆关锁状态，请检查车辆是否已锁好。")
+        }
+    }
+
+    private func requestNotificationAuthorizationIfNeeded() {
+        Task {
+            let center = UNUserNotificationCenter.current()
+            let settings = await center.notificationSettings()
+            if settings.authorizationStatus == .notDetermined {
+                _ = try? await center.requestAuthorization(options: [.alert, .sound])
+            }
+        }
+    }
+
+    private func notifyLockUnconfirmed(generation: Int, detail: String) async {
+        let center = UNUserNotificationCenter.current()
+        var settings = await center.notificationSettings()
+        if settings.authorizationStatus == .notDetermined {
+            _ = try? await center.requestAuthorization(options: [.alert, .sound])
+            settings = await center.notificationSettings()
+        }
+        guard [.authorized, .provisional, .ephemeral].contains(settings.authorizationStatus) else {
+            log("感应关锁未确认，但通知未授权，无法发通知（请在系统设置开启）")
+            return
+        }
+        let content = UNMutableNotificationContent()
+        content.title = "感应关锁未确认"
+        content.body = detail
+        content.sound = .default
+        // identifier 带代次：同一次关锁只通知一次，下一次感应关锁重置。
+        let request = UNNotificationRequest(
+            identifier: "aftermarket-lock-confirm-\(generation)",
+            content: content, trigger: nil)
+        do {
+            try await center.add(request)
+            log("已发本地通知：感应关锁未确认")
+        } catch {
+            log("本地通知发送失败：\(error.localizedDescription)")
+        }
+    }
+
+    // MARK: 阈值校准向导
+
+    /// 采集约 5 秒 RSSI 多点平均（currentRSSI 本身是 5 点滑动平均，
+    /// 再对其采样 5 次取平均，减小单点抖动）。未连接/无数据返回 nil。
+    func collectCalibrationRSSI() async -> Double? {
+        guard isConnected else { return nil }
+        var values: [Double] = []
+        for index in 0..<5 {
+            if let currentRSSI { values.append(currentRSSI) }
+            if index < 4 { try? await Task.sleep(for: .seconds(1)) }
+            guard isConnected else { break }
+        }
+        guard values.count >= 3 else { return nil }
+        return values.reduce(0, +) / Double(values.count)
+    }
+
+    /// 按车门边/走开两处信号算阈值：开锁 = 车门值 - 3，上锁 = 走开值 + 3，
+    /// 滞回间隔至少 10 dB。返回 (是否成功, 提示文案)。
+    func applyCalibration(doorRSSI: Double, awayRSSI: Double) -> (Bool, String) {
+        guard doorRSSI > awayRSSI else {
+            return (false, "车门边信号（\(Int(doorRSSI)) dBm）不强于走开处（\(Int(awayRSSI)) dBm），请确认站位后重新记录。")
+        }
+        let newUnlock = min(max(doorRSSI - 3, -90), -40)
+        let newLock = min(max(awayRSSI + 3, -100), -50)
+        guard newUnlock - newLock >= 10 else {
+            return (false, "两处信号太接近（车门 \(Int(doorRSSI)) / 走开 \(Int(awayRSSI)) dBm），算出的阈值间隔不足 10 dB，容易边缘反复。请走开更远再记录，或手动调滑杆。")
+        }
+        unlockThreshold = newUnlock
+        lockThreshold = newLock
+        log("校准完成：车门 \(Int(doorRSSI)) dBm、走开 \(Int(awayRSSI)) dBm → 开锁阈值 \(Int(newUnlock))、上锁阈值 \(Int(newLock)) dBm")
+        return (true, "已设置：开锁阈值 \(Int(newUnlock)) dBm，上锁阈值 \(Int(newLock)) dBm。走近/走远各测一次确认。")
+    }
+
+    /// 日志导出文本（分享用）：带状态与阈值，方便定位问题。
+    var logExportText: String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        var lines = [
+            "蓝牙钥匙感应日志",
+            "导出时间：\(formatter.string(from: Date()))",
+            "连接状态：\(state.label)",
+            "感应模式：\(proximityEnabled ? "开" : "关")，开锁阈值 \(Int(unlockThreshold)) dBm，上锁阈值 \(Int(lockThreshold)) dBm",
+            "感应锁状态：\(proximityLocked.map { $0 ? "已上锁" : "已开锁" } ?? "未知")",
+            "----",
+        ]
+        lines.append(contentsOf: logLines)
+        return lines.joined(separator: "\n")
     }
 
     /// 认证握手插入点（未实测）。
@@ -233,7 +499,7 @@ final class AftermarketBoxKeyService: NSObject, ObservableObject {
         // DispatchSourceTimer 而非 Timer：后台 runloop 挂起时 Timer 更易停摆；
         // 已连接 + bluetooth-central 下 readRSSI 回调可唤醒 App。
         let timer = DispatchSource.makeTimerSource(queue: .main)
-        timer.schedule(deadline: .now() + 1, repeating: 1.0)
+        timer.schedule(deadline: .now() + 1, repeating: 1)
         timer.setEventHandler { [weak self] in
             Task { @MainActor in self?.peripheral?.readRSSI() }
         }
@@ -251,36 +517,57 @@ final class AftermarketBoxKeyService: NSObject, ObservableObject {
 
     private func resetProximityCounters() { nearCount = 0; farCount = 0 }
 
+    /// 同方向冷却：30 秒内刚发过同方向感应动作则不重发（跨重连保留，时间已持久化）。
+    private func isSameDirectionCoolingDown(_ command: Command) -> Bool {
+        lastProximityCommand == command
+            && Date().timeIntervalSince(lastProximityActionAt) <= proximityCooldown
+    }
+
     private func handleRSSI(_ value: Int) {
         rssiSamples.append(Double(value))
         if rssiSamples.count > 5 { rssiSamples.removeFirst(rssiSamples.count - 5) }
+        // 开锁/上锁/显示统一用 5 点滑动平均（第 22 次包参数）。
         let avg = rssiSamples.reduce(0, +) / Double(rssiSamples.count)
+        let unlockAvg = avg
+        let lockAvg = avg
         currentRSSI = avg
         guard proximityEnabled, isConnected else { return }
-        // 重连后待上锁：信号仍弱才补发，信号强说明人还在车边，取消。
-        if pendingLockOnReconnect {
-            pendingLockOnReconnect = false
-            if avg <= lockThreshold, proximityLocked != true {
-                log("感应：重连后信号仍弱（\(Int(avg)) dBm），补发上锁")
-                lastProximityActionAt = Date()
-                send(.lock)
-            }
-            return
-        }
-        guard Date().timeIntervalSince(lastProximityActionAt) > proximityCooldown else { return }
-        if avg >= unlockThreshold {
+        // 上锁只保留走远阈值一条路径：原「断开后重连补发」与阈值上锁重复，
+        // 已删除（2026-12-22 实测离车锁两次）。已上锁状态持久化，绝不重发。
+        if unlockAvg >= unlockThreshold {
             nearCount += 1; farCount = 0
-            if nearCount >= proximityDebounceSamples, proximityLocked != false {
-                log("感应：走近（\(Int(avg)) dBm ≥ \(Int(unlockThreshold))），自动开锁")
-                lastProximityActionAt = Date(); resetProximityCounters()
-                send(.unlock)
+            if nearCount >= unlockDebounceSamples, proximityLocked != false,
+               !isSameDirectionCoolingDown(.unlock) {
+                resetProximityCounters()
+                // 判定（2026-12-22 用户要求）：车已开锁且发动机发动中，不下发开锁。
+                // 状态直接取 App 内已有车况（AppModel.snapshot），不另开请求。
+                // 车况拿不到/过期则照常发，不因无数据误拦。
+                let snapshot = AppModel.shared.snapshot
+                if let isLocked = snapshot.isLocked, let engineRunning = snapshot.isEngineRunning {
+                    let age = VehicleDataAge.date(snapshot.updatedAt)
+                        .map { Date().timeIntervalSince($0) }
+                    if age == nil {
+                        log("感应：车况时间未知，照常开锁")
+                    } else if let age, age > 300 {
+                        log("感应：车况为 \(Int(age / 60)) 分钟前快照（已开锁=\(!isLocked)，发动机=\(engineRunning)），数据过期，照常开锁")
+                    } else if !isLocked && engineRunning {
+                        log("感应：走近，但车辆已开锁且发动机发动中，跳过开锁指令")
+                        proximityLocked = false  // 已是开锁状态，避免反复判定/刷日志
+                        return
+                    }
+                } else {
+                    log("感应：App 内无门锁/发动机车况，照常开锁")
+                }
+                log("感应：走近（\(Int(unlockAvg)) dBm ≥ \(Int(unlockThreshold))），自动开锁")
+                send(.unlock, reason: .proximityThreshold)
             }
-        } else if avg <= lockThreshold {
+        } else if lockAvg <= lockThreshold {
             farCount += 1; nearCount = 0
-            if farCount >= proximityDebounceSamples, proximityLocked != true {
-                log("感应：走远（\(Int(avg)) dBm ≤ \(Int(lockThreshold))），自动上锁")
-                lastProximityActionAt = Date(); resetProximityCounters()
-                send(.lock)
+            if farCount >= lockDebounceSamples, proximityLocked != true,
+               !isSameDirectionCoolingDown(.lock) {
+                log("感应：走远（\(Int(lockAvg)) dBm ≤ \(Int(lockThreshold))），自动上锁")
+                resetProximityCounters()
+                send(.lock, reason: .proximityThreshold)
             }
         } else {
             resetProximityCounters()  // 滞回区内不动作
@@ -312,6 +599,7 @@ extension AftermarketBoxKeyService: CBCentralManagerDelegate {
             case .poweredOn:
                 if self.proximityEnabled || self.state == .bluetoothOff || self.state == .idle { self.scanOrReconnect() }
             case .poweredOff, .unauthorized, .unsupported:
+                self.cleanupConnection()  // 清信号/外设，避免蓝牙关了还挂旧状态
                 self.state = .bluetoothOff
                 self.log("蓝牙不可用：\(central.state.rawValue)")
             default:
@@ -369,6 +657,8 @@ extension AftermarketBoxKeyService: CBCentralManagerDelegate {
                                     didFailToConnect peripheral: CBPeripheral,
                                     error: Error?) {
         Task { @MainActor in
+            // 过期回调（旧外设）不能清掉新连接的状态。
+            if let current = self.peripheral, current !== peripheral { return }
             self.state = .error(error?.localizedDescription ?? "连接失败")
             self.log("连接失败：\(error?.localizedDescription ?? "未知")")
             self.cleanupConnection()
@@ -381,13 +671,9 @@ extension AftermarketBoxKeyService: CBCentralManagerDelegate {
                                     didDisconnectPeripheral peripheral: CBPeripheral,
                                     error: Error?) {
         Task { @MainActor in
+            if let current = self.peripheral, current !== peripheral { return }
             self.log("连接断开\(error.map { "：\($0.localizedDescription)" } ?? "")")
-            // 断开后无法再发帧上锁：标记待办，重连且信号仍弱时补发（见 handleRSSI）。
-            // 真正可靠的上锁靠走远阈值在断开前触发。
-            if self.proximityEnabled, self.lockOnDisconnect, self.proximityLocked == false, !self.userDisconnected {
-                self.pendingLockOnReconnect = true
-                self.log("感应：断开时未上锁，已标记重连补锁")
-            }
+            // 上锁只靠走远阈值在断开前触发；断开后不补发，避免与阈值上锁重复。
             self.cleanupConnection()
             if (self.autoReconnect || self.proximityEnabled) && !self.userDisconnected {
                 self.scanOrReconnect()
@@ -415,6 +701,7 @@ extension AftermarketBoxKeyService: CBPeripheralDelegate {
                                 didDiscoverCharacteristicsFor service: CBService,
                                 error: Error?) {
         Task { @MainActor in
+            if let current = self.peripheral, current !== peripheral { return }
             if let error {
                 self.state = .error(error.localizedDescription)
                 return
@@ -469,7 +756,14 @@ extension AftermarketBoxKeyService: CBPeripheralDelegate {
 
     nonisolated func peripheral(_ peripheral: CBPeripheral, didReadRSSI RSSI: NSNumber, error: Error?) {
         Task { @MainActor in
-            if error == nil { self.handleRSSI(RSSI.intValue) }
+            if let error {
+                // 此前静默吞掉：已断线时 RSSI 一直报错、信号为空，
+                // state 却还挂着「已连接」。报错即复核真实状态。
+                self.log("读取信号失败：\(error.localizedDescription)，刷新连接状态")
+                self.refreshStatus()
+            } else {
+                self.handleRSSI(RSSI.intValue)
+            }
         }
     }
 
