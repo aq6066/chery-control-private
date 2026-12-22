@@ -5,19 +5,24 @@ on:
   push:
     branches: [main, bt-box-key]
 
+concurrency:
+  group: build-unsigned-ipa
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: macos-26-intel
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
       - name: Build (no signing)
         run: |
+          xcodebuild -version
           xcodebuild \
             -project CheryControl.xcodeproj \
             -target CheryControl \
             -configuration Release \
-            -sdk iphoneos \
             SYMROOT=$PWD/build \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
@@ -25,11 +30,12 @@ jobs:
 
       - name: Package IPA
         run: |
-          APP_PATH=$(find build -maxdepth 3 -name 'CheryControl.app' | head -n 1)
-          echo "App: $APP_PATH"
+          APP_PATH="build/Release-iphoneos/CheryControl.app"
+          ls -d "$APP_PATH"
           mkdir -p Payload
           cp -R "$APP_PATH" Payload/
           zip -qry CheryControl-unsigned.ipa Payload
+          ls -lh CheryControl-unsigned.ipa
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
