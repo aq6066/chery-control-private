@@ -18,7 +18,7 @@ jobs:
 
       - name: Build (no signing)
         run: |
-          xcodebuild -version
+          set -o pipefail
           xcodebuild \
             -project CheryControl.xcodeproj \
             -target CheryControl \
@@ -26,7 +26,16 @@ jobs:
             SYMROOT=$PWD/build \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
-            build
+            build 2>&1 | tee build.log
+          echo "=== ERRORS ==="
+          grep -E "error:|BUILD FAILED" build.log || true
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
 
       - name: Package IPA
         run: |
