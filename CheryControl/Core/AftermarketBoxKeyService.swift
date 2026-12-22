@@ -1,12 +1,13 @@
 import Foundation
 import CoreBluetooth
 import Combine
+import UIKit
 
 /// 后装蓝牙钥匙盒子（51CarKey / Nordic UART Service）控制服务。
 /// 协议来源：掌车帝 1.5.3 脱壳 IPA 静态逆向（见 README-BT.md）。
 /// 明文 12 字节帧：24 <命令> 08 <8 字节参数> 24，无加密无校验。
-/// 未实测项：连接后认证握手是否强制。当前实现为连上直接发帧，
-/// 握手插入点见 `performHandshakeIfNeeded()`。
+/// 认证不强制（2026-12-22 车边实测直发成功）。
+/// 后台：状态恢复 + 已知设备直连挂起 + 后台按服务 UUID 扫描（见 README-BT.md）。
 @MainActor
 final class AftermarketBoxKeyService: NSObject, ObservableObject {
 
@@ -85,7 +86,7 @@ final class AftermarketBoxKeyService: NSObject, ObservableObject {
     @Published private(set) var proximityLocked: Bool?
 
     private var rssiSamples: [Double] = []
-    private var rssiTimer: Timer?
+    private var rssiTimer: DispatchSourceTimer?
     private var nearCount = 0      // 连续满足开锁条件的采样数
     private var farCount = 0       // 连续满足上锁条件的采样数
     private var lastProximityActionAt: Date = .distantPast
@@ -101,6 +102,13 @@ final class AftermarketBoxKeyService: NSObject, ObservableObject {
 
     private var central: CBCentralManager?
     private var peripheral: CBPeripheral?
+    /// 已知盒子（首次连上后记住 identifier）：后台靠 retrieve+connect 挂起等待，
+    /// 不依赖扫描——后台 withServices:nil 不投递结果，广播也未必带服务 UUID。
+    private var knownPeripheralID: UUID? {
+        get { UserDefaults.standard.string(forKey: "aftermarket.peripheralID").flatMap(UUID.init(uuidString:)) }
+        set { UserDefaults.standard.set(newValue?.uuidString, forKey: "aftermarket.peripheralID") }
+    }
+    private var backgroundObservers: [NSObjectProtocol] = []
     private var rxCharacteristic: CBCharacteristic?
     private var lastCommandAt: Date = .distantPast
     private var userDisconnected = false
@@ -110,12 +118,41 @@ final class AftermarketBoxKeyService: NSObject, ObservableObject {
         return false
     }
 
+    /// 创建 central（带状态恢复）。App 启动即调用：系统回收 App 后，
+    /// 蓝牙事件可凭 restore identifier 把 App 拉起并走 willRestoreState。
+    /// 注意：用户上滑杀掉 App 后系统不会恢复，这是 iOS 限制。
+    func ensureCentral() {
+        guard central == nil else { return }
+        central = CBCentralManager(delegate: self, queue: .main,
+                                   options: [CBCentralManagerOptionRestoreIdentifierKey: "aftermarket-box-key"])
+        observeAppState()
+    }
+
     func start() {
-        if central == nil {
-            central = CBCentralManager(delegate: self, queue: .main)
-        } else if central?.state == .poweredOn {
-            scan()
+        ensureCentral()
+        if central?.state == .poweredOn { scanOrReconnect() }
+    }
+
+    /// 优先直连已知盒子（后台可用：connect 挂起等待设备出现，出现即唤醒 App），
+    /// 没有已知设备才扫描。
+    func scanOrReconnect() {
+        guard let central, central.state == .poweredOn else {
+            state = .bluetoothOff
+            return
         }
+        if isConnected { return }
+        userDisconnected = false
+        if let id = knownPeripheralID,
+           let known = central.retrievePeripherals(withIdentifiers: [id]).first {
+            peripheral = known
+            known.delegate = self
+            state = .connecting(known.name ?? namePrefix)
+            log("直连已知盒子（后台挂起等待出现）…")
+            central.connect(known, options: [CBConnectPeripheralOptionNotifyOnConnectionKey: true,
+                                              CBConnectPeripheralOptionNotifyOnDisconnectionKey: true])
+            return
+        }
+        scan()
     }
 
     func scan() {
@@ -125,9 +162,30 @@ final class AftermarketBoxKeyService: NSObject, ObservableObject {
         }
         userDisconnected = false
         state = .scanning
-        log("开始扫描 \(namePrefix) 设备…")
-        central.scanForPeripherals(withServices: nil, // 盒子广播可能不带服务 UUID，全扫靠名字过滤
+        // 后台扫描必须指定服务 UUID，withServices:nil 在后台不投递结果；
+        // 前台全扫靠名字过滤（此前扫不到也可能是调试工具占连接，广播是否带
+        // 服务 UUID 未实证，故前台保留 nil 路径）。
+        let inBackground = UIApplication.shared.applicationState == .background
+        log(inBackground ? "后台按服务 UUID 扫描…" : "开始扫描 \(namePrefix) 设备…")
+        central.scanForPeripherals(withServices: inBackground ? [serviceUUID] : nil,
                                    options: [CBCentralManagerScanOptionAllowDuplicatesKey: false])
+    }
+
+    /// 进后台：若感应开启且未连接，切到后台可用的直连挂起/服务 UUID 扫描；
+    /// 回前台同理确保扫描/连接在跑。
+    private func observeAppState() {
+        let center = NotificationCenter.default
+        for name in [UIApplication.didEnterBackgroundNotification,
+                     UIApplication.willEnterForegroundNotification] {
+            backgroundObservers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self, self.proximityEnabled, !self.userDisconnected, !self.isConnected,
+                          self.central?.state == .poweredOn else { return }
+                    self.central?.stopScan()
+                    self.scanOrReconnect()
+                }
+            })
+        }
     }
 
     func disconnect() {
@@ -172,13 +230,19 @@ final class AftermarketBoxKeyService: NSObject, ObservableObject {
 
     private func startRSSIPolling() {
         stopRSSIPolling()
-        rssiTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+        // DispatchSourceTimer 而非 Timer：后台 runloop 挂起时 Timer 更易停摆；
+        // 已连接 + bluetooth-central 下 readRSSI 回调可唤醒 App。
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(deadline: .now() + 1, repeating: 1.0)
+        timer.setEventHandler { [weak self] in
             Task { @MainActor in self?.peripheral?.readRSSI() }
         }
+        timer.resume()
+        rssiTimer = timer
     }
 
     private func stopRSSIPolling() {
-        rssiTimer?.invalidate()
+        rssiTimer?.cancel()
         rssiTimer = nil
         rssiSamples.removeAll()
         currentRSSI = nil
@@ -246,13 +310,33 @@ extension AftermarketBoxKeyService: CBCentralManagerDelegate {
         Task { @MainActor in
             switch central.state {
             case .poweredOn:
-                if self.state == .bluetoothOff || self.state == .idle { self.scan() }
+                if self.proximityEnabled || self.state == .bluetoothOff || self.state == .idle { self.scanOrReconnect() }
             case .poweredOff, .unauthorized, .unsupported:
                 self.state = .bluetoothOff
                 self.log("蓝牙不可用：\(central.state.rawValue)")
             default:
                 break
             }
+        }
+    }
+
+    nonisolated func centralManager(_ central: CBCentralManager, willRestoreState dict: [String: Any]) {
+        let restored = (dict[CBCentralManagerRestoredStatePeripheralsKey] as? [CBPeripheral]) ?? []
+        Task { @MainActor in
+            self.log("状态恢复：\(restored.count) 个外设")
+            for p in restored {
+                self.knownPeripheralID = p.identifier
+                p.delegate = self
+                self.peripheral = p
+                if p.state == .connected {
+                    p.discoverServices([self.serviceUUID])
+                } else if self.proximityEnabled || self.autoReconnect {
+                    self.state = .connecting(p.name ?? self.namePrefix)
+                    central.connect(p, options: [CBConnectPeripheralOptionNotifyOnConnectionKey: true,
+                                                 CBConnectPeripheralOptionNotifyOnDisconnectionKey: true])
+                }
+            }
+            if restored.isEmpty, self.proximityEnabled { self.scanOrReconnect() }
         }
     }
 
@@ -265,6 +349,7 @@ extension AftermarketBoxKeyService: CBCentralManagerDelegate {
             guard name.hasPrefix(self.namePrefix) else { return }
             self.log("发现设备 \(name)，RSSI \(RSSI)")
             central.stopScan()
+            self.knownPeripheralID = peripheral.identifier
             self.peripheral = peripheral
             peripheral.delegate = self
             self.state = .connecting(name)
@@ -274,6 +359,7 @@ extension AftermarketBoxKeyService: CBCentralManagerDelegate {
 
     nonisolated func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
         Task { @MainActor in
+            self.knownPeripheralID = peripheral.identifier
             self.log("已连接，正在发现服务…")
             peripheral.discoverServices([self.serviceUUID])
         }
@@ -286,6 +372,8 @@ extension AftermarketBoxKeyService: CBCentralManagerDelegate {
             self.state = .error(error?.localizedDescription ?? "连接失败")
             self.log("连接失败：\(error?.localizedDescription ?? "未知")")
             self.cleanupConnection()
+            // 连接失败（如后台挂起被系统取消）且感应开启：重新挂起直连等待。
+            if self.proximityEnabled, !self.userDisconnected { self.scanOrReconnect() }
         }
     }
 
@@ -301,8 +389,8 @@ extension AftermarketBoxKeyService: CBCentralManagerDelegate {
                 self.log("感应：断开时未上锁，已标记重连补锁")
             }
             self.cleanupConnection()
-            if self.autoReconnect && !self.userDisconnected {
-                self.scan()
+            if (self.autoReconnect || self.proximityEnabled) && !self.userDisconnected {
+                self.scanOrReconnect()
             } else {
                 self.state = .idle
             }
