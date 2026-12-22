@@ -8,7 +8,7 @@ struct AftermarketBoxKeyView: View {
     private let primaryCommands: [AftermarketBoxKeyService.Command] =
         [.unlock, .lock, .trunk, .findCar, .windowsUp, .windowsDown]
     private let secondaryCommands: [AftermarketBoxKeyService.Command] =
-        [.startEngine, .stopEngine, .leftDoor, .rightDoor, .queryStatus]
+        [.startEngine, .stopEngine, .leftDoor, .rightDoor]
 
     var body: some View {
         List {
