@@ -49,3 +49,5 @@
 - 感应默认阈值为经验值，未实测；RSSI 受手机位置、车身遮挡影响大。
 - 本机 Linux 无 Xcode/swiftc，代码未编译验证，仅静态核对（引用、括号、工程同步组、plist 现状）。
 - workflow 未实际运行；-target 构建含 Watch 依赖的 unsigned 构建结果待 Actions 实测。
+
+> 构建触发：2026-12-22 第二次 Actions 运行因 macOS runner 容量不足未获机器，本行提交用于重新触发编译。
