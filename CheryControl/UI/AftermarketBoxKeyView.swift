@@ -50,6 +50,9 @@ struct AftermarketBoxKeyView: View {
                         Slider(value: $service.lockThreshold, in: -100 ... -50, step: 1)
                     }
                     Toggle("断开自动上锁（重连补发）", isOn: $service.lockOnDisconnect)
+                    Text("后台使用：感应开关保持开启，首次在前台连上一次（记住盒子后后台直连等待）；不要上滑杀掉 App，杀掉后感应必停（iOS 限制）；锁屏/切后台可正常感应。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                     Text("校准：站在想开锁的距离看当前信号，开锁阈值设为该值附近；走远到想上锁的距离同理。开锁阈值必须强于（大于）上锁阈值。默认 -65 / -85 dBm 待实测。")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
