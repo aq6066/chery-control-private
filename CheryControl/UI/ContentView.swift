@@ -156,6 +156,9 @@ struct MainTabView: View {
             VehicleTabView()
                 .tabItem { Label("车辆", systemImage: "square.grid.2x2") }
 
+            NavigationStack { AftermarketBoxKeyView() }
+                .tabItem { Label("蓝牙钥匙", systemImage: "key.fill") }
+
             ProfileTabView()
                 .tabItem { Label("我的", systemImage: "person.crop.circle") }
         }
