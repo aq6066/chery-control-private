@@ -12,7 +12,7 @@ struct CarProvider: TimelineProvider {
         completion(Timeline(entries: [entry()], policy: .after(Date().addingTimeInterval(1800))))
     }
     private func entry() -> CarEntry {
-        let data = UserDefaults(suiteName: "group.cn.local.CheryControl.watch")?.data(forKey: "watch.state")
+        let data = UserDefaults(suiteName: "group.cn.local.CheryControl.w.watch")?.data(forKey: "watch.state")
         return CarEntry(date: Date(), state: data.flatMap { try? JSONDecoder().decode(WatchVehicleState.self, from: $0) })
     }
 }
