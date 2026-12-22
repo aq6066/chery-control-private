@@ -61,8 +61,6 @@ final class AftermarketBoxKeyService: NSObject, ObservableObject {
 
     @Published private(set) var state: State = .idle
     @Published private(set) var logLines: [String] = []
-    /// 写类型：官方恒 withoutResponse，2026-12-22 实测 withoutResponse 直发成功；保留开关对照。
-    @Published var writeWithResponse: Bool = false
     @Published var autoReconnect: Bool = true
 
     // MARK: 感应模式（RSSI 自动开锁/上锁）
@@ -128,7 +126,7 @@ final class AftermarketBoxKeyService: NSObject, ObservableObject {
         userDisconnected = false
         state = .scanning
         log("开始扫描 \(namePrefix) 设备…")
-        central.scanForPeripherals(withServices: [serviceUUID],
+        central.scanForPeripherals(withServices: nil, // 盒子广播可能不带服务 UUID，全扫靠名字过滤
                                    options: [CBCentralManagerScanOptionAllowDuplicatesKey: false])
     }
 
@@ -155,9 +153,9 @@ final class AftermarketBoxKeyService: NSObject, ObservableObject {
         if command == .lock { proximityLocked = true }
         if command == .unlock { proximityLocked = false }
         let data = Data(command.frame)
-        let type: CBCharacteristicWriteType = writeWithResponse ? .withResponse : .withoutResponse
+        let type: CBCharacteristicWriteType = .withoutResponse // 官方恒 withoutResponse，实测直发成功
         peripheral.writeValue(data, for: rxCharacteristic, type: type)
-        log("发送 \(command.title)：\(Self.hex(data))（\(writeWithResponse ? "withResponse" : "withoutResponse")）")
+        log("发送 \(command.title)：\(Self.hex(data))")
     }
 
     /// 认证握手插入点（未实测）。
