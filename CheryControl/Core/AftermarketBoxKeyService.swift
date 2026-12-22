@@ -34,8 +34,7 @@ final class AftermarketBoxKeyService: NSObject, ObservableObject {
     }
 
     enum Command: String, CaseIterable, Identifiable {
-        case unlock, lock, trunk, findCar, windowsUp, windowsDown
-        case startEngine, stopEngine, leftDoor, rightDoor
+        case unlock, lock
 
         var id: String { rawValue }
 
@@ -43,31 +42,15 @@ final class AftermarketBoxKeyService: NSObject, ObservableObject {
             switch self {
             case .unlock: return "开锁"
             case .lock: return "关锁"
-            case .trunk: return "尾箱"
-            case .findCar: return "寻车"
-            case .windowsUp: return "升窗"
-            case .windowsDown: return "降窗"
-            case .startEngine: return "启动"
-            case .stopEngine: return "熄火"
-            case .leftDoor: return "左电动车门"
-            case .rightDoor: return "右电动车门"
             }
         }
 
         /// 完整帧字节，与逆向命令表一致。
         var frame: [UInt8] {
             switch self {
-            case .startEngine: return Self.frame(command: 0x01)
-            case .stopEngine:  return Self.frame(command: 0x02)
             // 2026-12-22 车边实测：2403=开锁、2404=关锁（官方日志标签为准）
             case .unlock:      return Self.frame(command: 0x03)
             case .lock:        return Self.frame(command: 0x04)
-            case .trunk:       return Self.frame(command: 0x05)
-            case .findCar:     return Self.frame(command: 0x06)
-            case .leftDoor:    return Self.frame(command: 0x07, sub: 0x01)
-            case .rightDoor:   return Self.frame(command: 0x07, sub: 0x02)
-            case .windowsUp:   return Self.frame(command: 0x07, sub: 0x03)
-            case .windowsDown: return Self.frame(command: 0x07, sub: 0x04)
             }
         }
 
