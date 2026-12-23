@@ -24,16 +24,21 @@ import UIKit
         // 可拉起 App 走 willRestoreState）；感应开启时立即直连/扫描。
         // 用户上滑杀掉 App 后系统不恢复，感应必停——iOS 限制。
         Task { @MainActor in
+            // Restore-capable central must exist early; scanning can wait
+            // until the first frame is on screen.
             AftermarketBoxKeyService.shared.ensureCentral()
             if UserDefaults.standard.bool(forKey: "aftermarket.proximity.enabled") {
+                try? await Task.sleep(for: .seconds(1))
                 AftermarketBoxKeyService.shared.start()
             }
         }
         // 每个会话记一条启动记录：用户来反馈时，至少能知道日志是哪一版、什么时候的。
-        DiagnosticLog.shared.record("app.launch", [
-            "version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown",
-            "build": Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown",
-        ])
+        Task.detached(priority: .utility) {
+            DiagnosticLog.shared.record("app.launch", [
+                "version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown",
+                "build": Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown",
+            ])
+        }
     }
 
     private var preferredScheme: ColorScheme? {
@@ -63,6 +68,8 @@ import UIKit
                 .onAppear { applyWindowAppearance(colorSchemeMode) }
                 .onChange(of: colorSchemeMode) { _, next in applyWindowAppearance(next) }
                 .task {
+                    // Non-critical: let the home page render first.
+                    try? await Task.sleep(for: .seconds(1.5))
                     WatchPhoneBridge.shared.publish(model: model)
                     CheryAppShortcuts.updateAppShortcutParameters()
                     // 只读审计一次，落盘到 Documents/keychain-audit.txt。

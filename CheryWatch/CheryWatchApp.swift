@@ -38,7 +38,7 @@ struct WatchHomeView: View {
                 }
             }
             .background(WatchDesign.background.ignoresSafeArea())
-            .navigationTitle(model.state?.name ?? "智联车控")
+            .navigationTitle(model.state?.name ?? "瑞行车控")
             .navigationBarTitleDisplayMode(.inline)
         }
             .sheet(isPresented: $showingOperation) {

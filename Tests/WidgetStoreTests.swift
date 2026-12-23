@@ -60,6 +60,20 @@ final class WidgetStoreTests: XCTestCase {
         XCTAssertThrowsError(try store.selectionVehicles())
     }
 
+    func testClosureAlertFieldsRoundTripAndOldCacheStillDecodes() throws {
+        var car = WidgetVehicleRecord(id: "LVTDEMA1234567890", name: "测试", platform: "1")
+        car.locked = false
+        car.unclosedDetail = "左前车窗、尾箱未关"
+        car.closureUnknown = false
+        let decoded = try JSONDecoder().decode(WidgetVehicleRecord.self, from: JSONEncoder().encode(car))
+        XCTAssertEqual(decoded, car)
+        // Cache written before the closure fields existed has no such keys.
+        let old = #"{"id":"LVTDEMA1234567890","name":"测试","platform":"1","range":"269","fuel":"49","locked":true,"reportTime":"2026-12-23 17:28:00","message":""}"#
+        let legacy = try JSONDecoder().decode(WidgetVehicleRecord.self, from: Data(old.utf8))
+        XCTAssertEqual(legacy.locked, true)
+        XCTAssertNil(legacy.unclosedDetail)
+        XCTAssertNil(legacy.closureUnknown)
+    }
     func testStandaloneConfigurationNeedsExactVINButNoSharedContainer() {
         XCTAssertEqual(StandaloneWidgetConfiguration.vehicle(vin: "LVTDEMA1234567890", name: "智云", provider: "zhiyun")?.id, "zhiyun:LVTDEMA1234567890")
         XCTAssertNil(StandaloneWidgetConfiguration.vehicle(vin: "LVTDEMA1234567890", name: "车", provider: "unknown"))

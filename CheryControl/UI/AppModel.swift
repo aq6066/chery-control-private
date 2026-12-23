@@ -60,6 +60,7 @@ final class AppModel: ObservableObject {
     private var automaticRefreshRequested = false
     private var automaticRefreshTask: Task<Void, Never>?
     private var initializationTask: Task<Void, Never>?
+    private var publishTask: Task<Void, Never>?
 
     init() {
         confirmAllActions = UserDefaults.standard.bool(forKey: "chery.confirmAllActions")
@@ -90,11 +91,17 @@ final class AppModel: ObservableObject {
         do { service = try Self.makeService(provider) }
         catch { alertMessage = ErrorFormatter.message(for: error) }
         guard let service else { return }
+        // Show last snapshot immediately; isBusy blocks controls until
+        // restore + refresh confirm the session. Cleared if restore fails.
+        if let (car, cached) = HomeStateCache(provider: provider.rawValue).load() {
+            vehicles = [car]; selected = car; snapshot = cached; loggedIn = true
+        }
         isBusy = true
         initializationTask = Task {
             defer { isBusy = false }
             do {
                 loggedIn = try await service.restore()
+                if !loggedIn { vehicles = []; selected = nil; snapshot = .empty; clearHomeCache() }
                 await restorePendingBanner()
                 if loggedIn { await loadVehiclesAndState() }
                 #if DEBUG
@@ -114,7 +121,7 @@ final class AppModel: ObservableObject {
     // App Intents and the UI share this model/service, busy guard and durable journal.
     private func shortcutOperation<T>(_ work: (any VehicleServing) async throws -> T) async throws -> T {
         await initializationTask?.value
-        guard loggedIn, !isDemo, let service else { throw VehicleShortcutError("请先打开奇瑞车控并登录真实账号。") }
+        guard loggedIn, !isDemo, let service else { throw VehicleShortcutError("请先打开瑞行车控并登录真实账号。") }
         guard !isBusy else { throw VehicleShortcutError("App 正在处理其他操作，请稍后再试。") }
         isBusy = true
         defer { isBusy = false }
@@ -232,12 +239,28 @@ final class AppModel: ObservableObject {
         publishWidgets()
     }
 
+    /// Coalesced: loggedIn/vehicles/snapshot didSets fire back-to-back on
+    /// launch and each publish does file IO + widget timeline reloads.
+    /// One publish 300 ms after the last change is enough.
     private func publishWidgets() {
-        WatchPhoneBridge.shared.publish(model: self)
-        HomeQuickActionCoordinator.shared.synchronize(model: self)
-        #if !WIDGETS_DISABLED
-        WidgetBridge.publish(vehicles: vehicles, selected: selected, snapshot: snapshot, loggedIn: loggedIn && !isDemo)
-        #endif
+        publishTask?.cancel()
+        publishTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(300))
+            guard let self, !Task.isCancelled else { return }
+            WatchPhoneBridge.shared.publish(model: self)
+            HomeQuickActionCoordinator.shared.synchronize(model: self)
+            #if !WIDGETS_DISABLED
+            WidgetBridge.publish(vehicles: self.vehicles, selected: self.selected, snapshot: self.snapshot, loggedIn: self.loggedIn && !self.isDemo)
+            #endif
+        }
+    }
+    private func saveHomeCache(car: Vehicle, snapshot: VehicleSnapshot) {
+        let provider = provider.rawValue
+        Task.detached(priority: .utility) { HomeStateCache(provider: provider).save(car: car, snapshot: snapshot) }
+    }
+    private func clearHomeCache() {
+        let provider = provider.rawValue
+        Task.detached(priority: .utility) { HomeStateCache(provider: provider).clear() }
     }
 
     private static func makeService(_ provider: VehicleProvider) throws -> any VehicleServing {
@@ -540,7 +563,9 @@ final class AppModel: ObservableObject {
         airTemperature = temperatures[car.vin] ?? (car.isQQ ? 25 : 24)
         airMinutes = durations[car.vin] ?? (car.isQQ ? 5 : 10)
         if isDemo { snapshot = demoSnapshot(for: car); banner = .idle; return }
-        snapshot = .empty
+        if let (cachedCar, cached) = HomeStateCache(provider: provider.rawValue).load(), cachedCar.vin == car.vin {
+            snapshot = cached
+        } else { snapshot = .empty }
         isBusy = true
         Task { defer { isBusy = false }; await refreshSelectedState() }
     }
@@ -738,7 +763,7 @@ final class AppModel: ObservableObject {
             do {
                 if !isDemo { try await service?.logout() }
                 isDemo = false; loggedIn = false; vehicles = []; selected = nil
-                snapshot = .empty; banner = .idle
+                snapshot = .empty; banner = .idle; clearHomeCache()
                 // Pending commands remain securely stored and reappear after a real login.
             } catch { if !(await handleSessionExpiry(error)) { alertMessage = ErrorFormatter.message(for: error) } }
         }
@@ -750,7 +775,7 @@ final class AppModel: ObservableObject {
         automaticRefreshTask?.cancel(); automaticRefreshTask = nil
         automaticRefreshRequested = false
         DiagnosticLog.shared.record("session.expired", ["credentials_cleared": expired.credentialsCleared])
-        loggedIn = false; isDemo = false
+        loggedIn = false; isDemo = false; clearHomeCache()
         vehiclePermissions = [:]
         vehicles = []; selected = nil; snapshot = .empty
         temperatures = [:]; durations = [:]; activeAction = nil
@@ -784,9 +809,12 @@ final class AppModel: ObservableObject {
             // Keep a manual selection while it still exists; otherwise default to the first car,
             // including multi-vehicle accounts and when the previous car was removed.
             selected = list.first { $0.controlID == selected?.controlID } ?? list.first
-            if clearSnapshot || selected == nil || selected?.controlID != previousVehicleID {
+            // Keep cached/fresh snapshot for the same car; blanking it here
+            // is what flashed "—" on every launch. Only clear on car change.
+            if selected == nil || selected?.controlID != previousVehicleID {
                 snapshot = .empty
             }
+            _ = clearSnapshot
             if let car = selected, car.isQQ { airTemperature = 25; airMinutes = 5 }
             if list.isEmpty { alertMessage = provider == .qq ? "QQ 列表暂无车辆，授权账号可在 QQ 车辆管理中手动添加已授权 VIN。" : "当前账号下暂无绑定车辆" }
             return .success
@@ -820,9 +848,10 @@ final class AppModel: ObservableObject {
         guard let car = selected, car.supportsRemoteControl || car.isJetour, let service else { return }
         beginStateRefresh(); defer { endStateRefresh() }
         do {
-            await refreshPermissions(for: car)
+            async let permissions: Void = refreshPermissions(for: car)
             let result = try await service.state(vin: car.vin)
-            if selected?.vin == car.vin { snapshot = result }
+            await permissions
+            if selected?.vin == car.vin { snapshot = result; saveHomeCache(car: car, snapshot: result) }
         } catch { if !(await handleSessionExpiry(error)) { alertMessage = ErrorFormatter.message(for: error) } }
     }
     private func rememberClimate(temperature: Int, minutes: Int, vin: String) {

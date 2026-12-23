@@ -8,6 +8,12 @@ struct WidgetVehicleRecord: Codable, Identifiable, Equatable, Sendable {
     var range = "—"
     var fuel = "—"
     var locked: Bool?
+    // Specific unclosed parts from the app snapshot, e.g. "左前车窗、尾箱未关".
+    // Optional so caches written before these fields existed still decode.
+    var unclosedDetail: String?
+    // True when some door/window/trunk state was not reported; the widget
+    // must not claim everything is closed in that case.
+    var closureUnknown: Bool?
     var reportTime = "等待刷新"
     var refreshedAt: Date?
     var message = ""
@@ -81,6 +87,31 @@ struct WidgetStore: Sendable {
             try? url.setResourceValues(values)
             return true
         } catch { return false }
+    }
+    // Home-page custom vehicle photo, shared so the widget shows the same
+    // car as Studio3DCarView instead of the default studio image. Keyed by
+    // VIN (the photo store's key); widget record ids may carry a platform
+    // prefix ("zhiyun:<VIN>"), stripped here.
+    static func vin(fromVehicleID id: String) -> String {
+        String(id.split(separator: ":").last ?? "")
+    }
+    private func carImageURL(vin: String) -> URL? {
+        let safe = vin.filter { $0.isLetter || $0.isNumber }
+        guard !safe.isEmpty, let directory else { return nil }
+        return directory.appendingPathComponent("widget-car-\(safe).png")
+    }
+    func carImageData(vin: String) -> Data? {
+        guard let url = carImageURL(vin: vin) else { return nil }
+        return try? Data(contentsOf: url)
+    }
+    func writeCarImage(_ data: Data?, vin: String) {
+        guard let url = carImageURL(vin: vin) else { return }
+        if let data {
+            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? data.write(to: url, options: .atomic)
+        } else {
+            try? FileManager.default.removeItem(at: url)
+        }
     }
     func setMessage(_ message: String, vehicleID: String) {
         update { cache in

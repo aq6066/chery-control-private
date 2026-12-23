@@ -98,7 +98,7 @@ struct VehicleWidgetView: View {
                             .font(.system(size: 9)).foregroundStyle(.orange).lineLimit(1)
                     }
                 } else {
-                    Label("奇瑞车控", systemImage: "car.side.fill").font(.headline).foregroundStyle(mint)
+                    Label("瑞行车控", systemImage: "car.side.fill").font(.headline).foregroundStyle(mint)
                     Spacer()
                     Text(entry.standalone ? "长按组件 → 编辑小组件，填写完整的 17 位 VIN" : entry.cache.loggedIn ? "长按组件 → 编辑小组件，选择车辆" : entry.cache.message)
                         .font(.caption).foregroundStyle(.secondary)
@@ -157,31 +157,54 @@ struct VehicleWidgetView: View {
                     }
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
-            vehicleImage
+            vehicleImage(car)
                 .frame(width: small ? 58 : large ? 190 : 138,
                        height: small ? 64 : large ? 138 : 84)
         }
     }
-    private func capsule(icon: String, text: String, tint: Color) -> some View {
+    private func capsule(icon: String, text: String, tint: Color, background: Color? = nil) -> some View {
         HStack(spacing: 3) {
             Image(systemName: icon).font(.system(size: small ? 8 : 9, weight: .semibold))
             Text(text).font(.system(size: small ? 9.5 : 10.5, weight: .medium))
-                .lineLimit(1).fixedSize()
+                .lineLimit(2).minimumScaleFactor(0.7)
+                .fixedSize(horizontal: false, vertical: true)
         }.foregroundStyle(tint)
             .padding(.horizontal, 7).padding(.vertical, 3)
-            .background(capsuleBackground, in: Capsule())
+            .background(background ?? capsuleBackground, in: Capsule())
     }
     private func lockCapsule(_ car: WidgetVehicleRecord) -> some View {
-        let locked = car.locked
-        return capsule(icon: locked == true ? "lock.fill" : "lock.open.fill",
-                       text: locked.map { $0 ? "车辆已锁" : "车辆已解锁" } ?? "锁状态未知",
-                       tint: locked == true ? mint : locked == false ? .orange : .secondary)
+        // Red, naming the exact problem, when unlocked or any door/window/
+        // trunk is open; green only when locked with everything confirmed
+        // closed. Unreported closure state never reads as all-closed.
+        var problems: [String] = []
+        if car.locked == false { problems.append("未锁车") }
+        if let detail = car.unclosedDetail, !detail.isEmpty { problems.append(detail) }
+        if !problems.isEmpty {
+            return capsule(icon: "exclamationmark.triangle.fill",
+                           text: problems.joined(separator: "、"),
+                           tint: .red,
+                           background: Color.red.opacity(colorScheme == .dark ? 0.22 : 0.12))
+        }
+        if car.locked == true {
+            if car.closureUnknown == true {
+                return capsule(icon: "lock.fill", text: "门窗状态待确认", tint: .orange)
+            }
+            return capsule(icon: "lock.fill", text: "车辆已锁", tint: mint)
+        }
+        return capsule(icon: "lock.open.fill", text: "锁状态未知", tint: .secondary)
     }
-    @ViewBuilder private var vehicleImage: some View {
-        // Downscaled StudioSUV copies embedded as base64 source
-        // (WidgetCarImageData.swift); a configured sticker replaces it.
+    @ViewBuilder private func vehicleImage(_ car: WidgetVehicleRecord) -> some View {
+        // Priority: configured sticker > home-page custom photo shared via
+        // App Group (same image Studio3DCarView shows, unflipped) >
+        // default studio image. The default studio car faces right, so it
+        // is mirrored to face left like the home-page car.
         if hasSticker {
             stickerView.frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if let data = WidgetStore().carImageData(vin: WidgetStore.vin(fromVehicleID: car.id)),
+                  let custom = UIImage(data: data) {
+            Image(uiImage: custom)
+                .resizable().scaledToFit()
+                .accessibilityLabel("车辆图")
         } else if let carImage = WidgetCarImage.image(dark: colorScheme == .dark) {
             // Same studio image as the home page (Studio3DCarView), shrunk
             // proportionally: aspectFit shows the whole frame with no
@@ -189,6 +212,7 @@ struct VehicleWidgetView: View {
             // the background instead of a clipped rounded card.
             Image(uiImage: carImage)
                 .resizable().scaledToFit()
+                .scaleEffect(x: -1, y: 1)
                 .mask(
                     LinearGradient(
                         stops: [
@@ -300,7 +324,7 @@ struct CheryVehicleWidget: Widget {
     var body: some WidgetConfiguration {
         AppIntentConfiguration(kind: WidgetStore.kind, intent: ConfigureVehicleWidget.self, provider: VehicleWidgetProvider()) { entry in
             VehicleWidgetView(entry: entry)
-        }.configurationDisplayName("奇瑞车控 · 共享车况").description("直接在桌面控制爱车、刷新车况并查询回执；蓝牙开锁/关锁经后装盒子执行，需在车辆蓝牙范围内。需登录和解锁设备。")
+        }.configurationDisplayName("瑞行车控 · 共享车况").description("直接在桌面控制爱车、刷新车况并查询回执；蓝牙开锁/关锁经后装盒子执行，需在车辆蓝牙范围内。需登录和解锁设备。")
             .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
             .contentMarginsDisabled()
     }
@@ -323,7 +347,7 @@ struct CheryStandaloneVehicleWidget: Widget {
     var body: some WidgetConfiguration {
         AppIntentConfiguration(kind: "CheryStandaloneVehicleWidget", intent: ConfigureStandaloneWidget.self, provider: StandaloneVehicleWidgetProvider()) { entry in
             VehicleWidgetView(entry: entry)
-        }.configurationDisplayName("奇瑞车控 · 独立控制")
+        }.configurationDisplayName("瑞行车控 · 独立控制")
             .description("无需应用组共享权限。填写完整 VIN，直接点组件控制车辆；不显示缓存车况。需保持 App 登录，操作可能要求设备验证。")
             .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
             .contentMarginsDisabled()

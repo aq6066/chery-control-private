@@ -62,8 +62,17 @@
 - 自动发布 workflow：本地新增 `.github/workflows/release.yml`（tag `v*` 触发，macos-26-intel 编译未签名 IPA，softprops/action-gh-release 建 Release 上传）。**只写本地未上传**；Muse GitHub App 无 workflows 权限，需用户手动粘贴到 GitHub 才生效。
 
 ## 桌面小组件（2026-12-22 启用）
-主 App 已去掉 WIDGETS_DISABLED、entitlements 换回 Config/CheryApp.entitlements（App Group group.f6ec5d42554c0b3a.1（用户证书描述文件授权组）），CheryWidgets（app.serval4238.taurus3258.widgets）已嵌入主 App。组件显示续航/油量/锁状态并带可配置控车按钮，状态行右侧常驻显示数据刷新时间（「更新 HH:mm」，非当天带月日；旧缓存无刷新时刻时退回显示云端「上报」时间，独立控制组件不显示），数据经 App Group 共享、主 App 刷新车况时写入并 reload timeline。设置页「桌面小组件」可同步车辆。共享车况组件新增蓝牙开锁/关锁可配置按钮（默认带上，已添加的组件需长按编辑勾选；独立控制组件不显示这两个按钮）：按钮走 WidgetControlIntent 的蓝牙分支、ForegroundContinuableIntent 在主 App 后台进程调 performBoxKeyCommand 等连接发帧，扩展进程不碰蓝牙；需设备解锁认证、在车辆蓝牙范围内，未连上不发送，结果通知反馈，日志原因记「小组件」。布局（v1.2 本地）：仿坦克小组件版式——左上车型名+更新时间、大号续航数字（可续航 km）+油量进度条、油量/锁状态胶囊标签，右侧车辆图（与首页 Studio3DCarView 同一张 StudioSUV/StudioSUVLight 图等比例缩小，aspectFit 全图显示不拉伸不裁切，套首页同款边缘渐隐；扩展内为 720px 缩小副本约 30KB/张，base64 嵌源码；配置了贴纸则贴纸替代车辆图），底部一排可配置图标按钮（中号 ≤6 个一排、更多两排，小号 2×2，大号 4 列少按钮限高居中）；独立控制组件同版式但不显示续航/油量/锁状态，只显示 VIN 尾号。浅色简洁风（近白底、深色文字、白按钮、克制绿色强调；深色模式中性灰底+深色车辆图保持可读），自带内边距替代系统 content margins。签名注意：主 App Bundle ID 已改为用户证书描述文件的固定标识 app.serval4238.taurus3258，扩展均以其为前缀（.widgets/.watch/.watch.complications），App Group 保持证书授权组 .1（手表 .2）。换证书需同步改 Bundle ID 与 App Group；装上是新 App，需重新登录、感应重设。
+主 App 已去掉 WIDGETS_DISABLED、entitlements 换回 Config/CheryApp.entitlements（App Group group.f6ec5d42554c0b3a.1（用户证书描述文件授权组）），CheryWidgets（app.serval4238.taurus3258.widgets）已嵌入主 App。组件显示续航/油量/锁状态并带可配置控车按钮，状态行右侧常驻显示数据刷新时间（「更新 HH:mm」，非当天带月日；旧缓存无刷新时刻时退回显示云端「上报」时间，独立控制组件不显示），数据经 App Group 共享、主 App 刷新车况时写入并 reload timeline。设置页「桌面小组件」可同步车辆。共享车况组件新增蓝牙开锁/关锁可配置按钮（默认带上，已添加的组件需长按编辑勾选；独立控制组件不显示这两个按钮）：按钮走 WidgetControlIntent 的蓝牙分支、ForegroundContinuableIntent 在主 App 后台进程调 performBoxKeyCommand 等连接发帧，扩展进程不碰蓝牙；需设备解锁认证、在车辆蓝牙范围内，未连上不发送，结果通知反馈，日志原因记「小组件」。布局（v1.2 本地）：仿坦克小组件版式——左上车型名+更新时间、大号续航数字（可续航 km）+油量进度条、油量/锁状态胶囊标签，右侧车辆图（排查结论：默认图本就是首页 StudioSUV/StudioSUVLight 的 720px 缩小副本、base64 嵌源码，与首页原图仅 JPEG 压缩差；不一致是因为首页优先显示用户自定义车图而小组件此前只用默认图，且 App 可强制深浅色而小组件跟随系统。现主 App 发布小组件数据时把首页自定义车图抠图版降至 720px 宽经 App Group 共享，小组件优先显示同一张自定义图、无自定义才用默认图，删除自定义图同步清除；默认图车头朝右，水平翻转朝左与首页一致，自定义图不翻转；aspectFit 等比例不拉伸不裁切，配置了贴纸则贴纸优先），底部一排可配置图标按钮（中号 ≤6 个一排、更多两排，小号 2×2，大号 4 列少按钮限高居中）；独立控制组件同版式但不显示续航/油量/锁状态，只显示 VIN 尾号。浅色简洁风（近白底、深色文字、白按钮、克制绿色强调；深色模式中性灰底+深色车辆图保持可读），自带内边距替代系统 content margins。签名注意：主 App Bundle ID 已改为用户证书描述文件的固定标识 app.serval4238.taurus3258，扩展均以其为前缀（.widgets/.watch/.watch.complications），App Group 保持证书授权组 .1（手表 .2）。换证书需同步改 Bundle ID 与 App Group；装上是新 App，需重新登录、感应重设。
 
 <!-- 2026-12-23 重新触发编译 -->
 
 - v1.2（本地未上传，版本号未改）：能源页固定显示平均油耗卡（云端 averageFuel，L/100km，已解析进 snapshot.averageFuelConsumption；纯电不显示，车况条已自选油耗栏位时不重复，云端未上报显示「—」）。无瞬时油耗字段，未用加油后能耗等替代。
+- 小组件锁状态胶囊（本地未上传）：主 App 发布车况时同步逐扇门/窗/尾箱未关部位（unclosedDetail，如「左前车窗、尾箱未关」）与门窗状态是否待确认（closureUnknown）到 App Group 缓存；未锁车或任一门窗/尾箱未关时胶囊红色显示具体问题（未锁车、左前车窗未关等，浅红底+警告图标，长文案两行内缩放），已锁且全关好才绿色「车辆已锁」，已锁但门窗状态未上报显示橙色「门窗状态待确认」，锁状态未知灰色。旧缓存无新字段仍可解码，刷新一次车况后带上。
+- 新 App 图标（本地未上传）：简约轿车+绿色蓝牙钥匙，浅色白底黑车（AppIcon.png）、深色黑底白车（AppIcon-Dark.png，Contents.json luminosity=dark 外观，iOS 18+ 深色模式自动切换；深色源图圆角外白边已补为背景黑），均为 1024×1024 RGB 无透明。手表图标未动。
+- App 显示名（本地未上传）：改为「瑞行车控」（主 App/手表/手表复杂功能 INFOPLIST_KEY_CFBundleDisplayName 共 6 处 Debug/Release，小组件 Config/WidgetInfo.plist 为「瑞行车控组件」；App 内/小组件/手表用户可见旧名一并统一）。包名不变（app.serval4238.taurus3258 及 .widgets/.watch/.watch.complications），覆盖安装保留数据。
+
+## 启动顿卡优化（本地，未上传）
+- 根因：快照无缓存先显示「—」等云端串行返回；自定义车图在主线程同步读文件+全尺寸解码（无抠图缓存时还同步跑 Vision 去背景）；loggedIn/vehicles/snapshot 每次 didSet 都同步发布小组件（含车图 PNG 编码+时间线刷新）。
+- HomeStateCache 接入：启动先显示上次快照（含锁/发动机/胎压/门窗，标注缓存），刷新成功后后台落盘；同车刷新不再清空快照；登出/会话过期清缓存。
+- 车图：ImageIO 降采样后台解码，默认棚拍图后台缩到 900px；小组件发布 300ms 合并，车图仅变更时同步。
+- 延后：蓝牙扫描延后 1 秒、手表/快捷指令/钥匙串审计延后 1.5 秒、启动日志后台写；权限与车况并行请求。

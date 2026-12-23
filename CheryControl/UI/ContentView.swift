@@ -1102,7 +1102,7 @@ struct GarageView: View {
                 }
                 .disabled(model.isBusy)
             } else {
-                Text(model.selected?.name ?? "智联车控")
+                Text(model.selected?.name ?? "瑞行车控")
                     .font(.system(size: 22, weight: .bold))
                     .foregroundStyle(theme.primaryText)
                     .lineLimit(1)
@@ -1633,7 +1633,7 @@ struct ProfileTabView: View {
                                     .foregroundStyle(theme.accent)
                             }
                             VStack(alignment: .leading, spacing: 4) {
-                                Text(ownerNickname.isEmpty ? (model.selected?.name ?? "智联车控") : ownerNickname)
+                                Text(ownerNickname.isEmpty ? (model.selected?.name ?? "瑞行车控") : ownerNickname)
                                     .font(.title3.weight(.semibold))
                                     .foregroundStyle(theme.primaryText)
                                 Text(model.isDemo ? "本地演示 · \(model.provider.title) · \(model.vehicles.count) 台车" : "\(model.provider.title) · \(model.vehicles.count) 台绑定车辆")

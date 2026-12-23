@@ -18,6 +18,7 @@ struct Studio3DCarView: View {
     @AppStorage("chery.tyreUnit") private var tyreUnitRaw = TyrePressureUnit.bar.rawValue
     @AppStorage("chery.showTyreTemperature") private var showTyreTemperature = true
     @State private var dragOffset: CGSize = .zero
+    @State private var defaultCarImage: UIImage?
 
     var body: some View {
         VStack(spacing: 4) {
@@ -32,8 +33,8 @@ struct Studio3DCarView: View {
                                 .resizable()
                                 .scaledToFit()
                                 .shadow(color: .black.opacity(theme.isDark ? 0.45 : 0.16), radius: 14, y: 10)
-                        } else {
-                            Image(theme.carImageName)
+                        } else if let defaultCarImage {
+                            Image(uiImage: defaultCarImage)
                                 .resizable()
                                 .scaledToFit()
                                 .mask(
@@ -124,6 +125,20 @@ struct Studio3DCarView: View {
             Text("更新于 \(updatedAt)")
                 .font(.system(size: 10))
                 .foregroundStyle(theme.tertiaryText)
+        }
+        .task(id: theme.carImageName) {
+            // Decode the 1376px studio JPG downsampled off the main thread
+            // instead of during the first frame render.
+            let name = theme.carImageName
+            let image = await Task.detached(priority: .userInitiated) { () -> UIImage? in
+                guard let full = UIImage(named: name) else { return nil }
+                let size = CGSize(width: 900, height: 900 * full.size.height / max(full.size.width, 1))
+                let format = UIGraphicsImageRendererFormat(); format.scale = 1; format.opaque = false
+                return UIGraphicsImageRenderer(size: size, format: format).image { _ in
+                    full.draw(in: CGRect(origin: .zero, size: size))
+                }
+            }.value
+            if !Task.isCancelled { defaultCarImage = image }
         }
 
     }

@@ -20,7 +20,7 @@ struct VehicleReportsView: View {
         .navigationTitle("蓝牙钥匙实测库")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ShareLink(item: Self.page, subject: Text("智联车控 · 蓝牙钥匙实测库"))
+            ShareLink(item: Self.page, subject: Text("瑞行车控 · 蓝牙钥匙实测库"))
         }
     }
 }

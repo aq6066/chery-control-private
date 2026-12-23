@@ -1,4 +1,5 @@
 import CoreImage
+import ImageIO
 import PhotosUI
 import SwiftUI
 #if canImport(Vision)
@@ -28,33 +29,82 @@ final class VehiclePhotoStore: ObservableObject {
 
     private let defaults = UserDefaults.standard
     private var cutoutCache: [String: UIImage] = [:]
+    private var originalCache: [String: UIImage] = [:]
+    private var loading: Set<String> = []
 
     private init() {}
 
-    func customImage(for vin: String) -> UIImage? {
-        guard !vin.isEmpty, let url = imageURL(for: vin),
-              let data = try? Data(contentsOf: url) else { return nil }
-        return UIImage(data: data)
+    func hasCustomImage(for vin: String) -> Bool {
+        guard !vin.isEmpty, let url = imageURL(for: vin) else { return false }
+        return FileManager.default.fileExists(atPath: url.path)
     }
 
-    /// Returns a theme-adaptive transparent-background cutout of the user's custom vehicle photo
-    /// so a single uploaded photo blends seamlessly into both Light and Dark themes.
+    /// Cached-only, never blocks: first call kicks off a background
+    /// downsampled decode and returns nil (default car shows meanwhile);
+    /// revision bumps when ready so views swap in the custom photo.
+    /// Previously this synchronously read + decoded the full PNG (and ran
+    /// Vision background removal) on the main thread during first render.
+    func customImage(for vin: String) -> UIImage? {
+        guard !vin.isEmpty else { return nil }
+        if let cached = originalCache[vin] { return cached }
+        preload(vin)
+        return nil
+    }
+
     func adaptiveCustomImage(for vin: String) -> UIImage? {
         guard !vin.isEmpty else { return nil }
         if let cached = cutoutCache[vin] { return cached }
-        if let cutoutURL = cutoutImageURL(for: vin),
-           let data = try? Data(contentsOf: cutoutURL),
-           let img = UIImage(data: data) {
-            cutoutCache[vin] = img
-            return img
+        preload(vin)
+        return nil
+    }
+
+    private func preload(_ vin: String) {
+        guard !loading.contains(vin), let originalURL = imageURL(for: vin),
+              FileManager.default.fileExists(atPath: originalURL.path) else { return }
+        loading.insert(vin)
+        let cutoutURL = cutoutImageURL(for: vin)
+        Task.detached(priority: .userInitiated) { [weak self] in
+            var cutout: UIImage?
+            var original: UIImage?
+            if let cutoutURL, let data = try? Data(contentsOf: cutoutURL) {
+                cutout = Self.downsampled(data, maxPixel: 1200)
+            }
+            if let data = try? Data(contentsOf: originalURL) {
+                original = Self.downsampled(data, maxPixel: 1200)
+            }
+            if cutout == nil, let original {
+                // First time only: background removal + write cutout off-main.
+                let processed = Self.removeStudioBackground(from: original) ?? original
+                cutout = processed
+                if let cutoutURL, let png = processed.pngData() {
+                    try? png.write(to: cutoutURL, options: .atomic)
+                }
+            }
+            let readyCutout = cutout
+            let readyOriginal = original
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.loading.remove(vin)
+                if let readyOriginal { self.originalCache[vin] = readyOriginal }
+                if let readyCutout { self.cutoutCache[vin] = readyCutout }
+                if readyOriginal != nil || readyCutout != nil { self.revision += 1 }
+            }
         }
-        guard let original = customImage(for: vin) else { return nil }
-        let processed = Self.removeStudioBackground(from: original) ?? original
-        if let cutoutURL = cutoutImageURL(for: vin), let png = processed.pngData() {
-            try? png.write(to: cutoutURL, options: .atomic)
+    }
+
+    /// ImageIO thumbnail decode: avoids decoding a multi-megapixel PNG at
+    /// full size just to show it ~350 pt wide.
+    nonisolated private static func downsampled(_ data: Data, maxPixel: Int) -> UIImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return UIImage(data: data) }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixel,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+        ]
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+            return UIImage(data: data)
         }
-        cutoutCache[vin] = processed
-        return processed
+        return UIImage(cgImage: cg)
     }
 
     func saveCustomImage(_ data: Data, for vin: String) {
@@ -66,6 +116,7 @@ final class VehiclePhotoStore: ObservableObject {
             try? FileManager.default.removeItem(at: cutoutURL)
         }
         cutoutCache.removeValue(forKey: vin)
+        originalCache[vin] = image
         if let processed = Self.removeStudioBackground(from: image),
            let cutoutURL = cutoutImageURL(for: vin),
            let cutoutPng = processed.pngData() {
@@ -82,6 +133,7 @@ final class VehiclePhotoStore: ObservableObject {
             try? FileManager.default.removeItem(at: cutoutURL)
         }
         cutoutCache.removeValue(forKey: vin)
+        originalCache.removeValue(forKey: vin)
         revision += 1
     }
 
@@ -133,7 +185,7 @@ final class VehiclePhotoStore: ObservableObject {
     }
 
     /// Removes solid/studio backgrounds or extracts the foreground car subject into a transparent PNG.
-    private static func removeStudioBackground(from image: UIImage) -> UIImage? {
+    nonisolated private static func removeStudioBackground(from image: UIImage) -> UIImage? {
         guard let cgImage = normalizedCGImage(from: image) else { return nil }
         if hasTransparentCorners(cgImage) { return UIImage(cgImage: cgImage) }
 
@@ -164,7 +216,7 @@ final class VehiclePhotoStore: ObservableObject {
         return floodFillRemoveBorderBackground(cgImage)
     }
 
-    private static func normalizedCGImage(from image: UIImage) -> CGImage? {
+    nonisolated private static func normalizedCGImage(from image: UIImage) -> CGImage? {
         let maxSide: CGFloat = 1280
         let scale = min(1, maxSide / max(image.size.width, image.size.height, 1))
         let targetSize = CGSize(width: max(1, (image.size.width * scale).rounded()),
@@ -178,7 +230,7 @@ final class VehiclePhotoStore: ObservableObject {
         return rendered.cgImage
     }
 
-    private static func hasTransparentCorners(_ cgImage: CGImage) -> Bool {
+    nonisolated private static func hasTransparentCorners(_ cgImage: CGImage) -> Bool {
         let w = cgImage.width, h = cgImage.height
         guard w >= 4, h >= 4 else { return false }
         var bytes = [UInt8](repeating: 255, count: w * h * 4)
@@ -192,7 +244,7 @@ final class VehiclePhotoStore: ObservableObject {
     }
 
     /// Fallback for uniform studio backgrounds (e.g. #222428, #EEF1F5, white/black) when Vision isn't available.
-    private static func floodFillRemoveBorderBackground(_ cgImage: CGImage) -> UIImage? {
+    nonisolated private static func floodFillRemoveBorderBackground(_ cgImage: CGImage) -> UIImage? {
         let w = cgImage.width, h = cgImage.height
         guard w >= 8, h >= 8 else { return nil }
         var bytes = [UInt8](repeating: 0, count: w * h * 4)
@@ -342,7 +394,7 @@ struct VehiclePhotoCalibratorView: View {
                                     .overlay(RoundedRectangle(cornerRadius: 12).stroke(theme.borderGradient, lineWidth: 1))
                             }
 
-                            if photoStore.customImage(for: vin) != nil {
+                            if photoStore.hasCustomImage(for: vin) {
                                 Button(role: .destructive) {
                                     photoStore.removeCustomImage(for: vin)
                                 } label: {

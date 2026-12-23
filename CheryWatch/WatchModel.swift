@@ -100,7 +100,7 @@ struct WatchConfirmation {
         message = "请同步车况后再操作。"; sync()
     }
     func showOfflineFeedback() {
-        feedback = WatchFeedback(kind: .offline, message: "靠近 iPhone 并打开智联车控，再重新连接。", action: "", suffix: "")
+        feedback = WatchFeedback(kind: .offline, message: "靠近 iPhone 并打开瑞行车控，再重新连接。", action: "", suffix: "")
     }
     private func updateFeedback(_ kind: WatchFeedbackKind, message: String, request: WatchRequest) {
         let title = ["lock": "锁车", "unlock": "解锁", "airOn": "开启空调", "airOff": "关闭空调", "windowClose": "关窗", "findCar": "鸣笛寻车"][request.action ?? ""] ?? "控车操作"
