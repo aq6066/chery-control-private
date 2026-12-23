@@ -5,7 +5,6 @@ import UIKit
 @main struct CheryControlApp: App {
     @UIApplicationDelegateAdaptor(CheryApplicationDelegate.self) private var delegate
     @StateObject private var model = AppModel.shared
-    @StateObject private var updates = AppUpdateService()
     @StateObject private var theme = AppThemeStore()
     @AppStorage("chery.colorScheme") private var colorSchemeMode = "system"
 
@@ -58,7 +57,6 @@ import UIKit
         WindowGroup {
             ContentView()
                 .environmentObject(model)
-                .environmentObject(updates)
                 .environmentObject(theme)
                 .environment(\.appAccent, theme.color)
                 .preferredColorScheme(preferredScheme)

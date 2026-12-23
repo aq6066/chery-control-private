@@ -121,21 +121,7 @@ struct AftermarketBoxKeyView: View {
                 }
             }
 
-            Section("响应日志") {
-                ShareLink(item: service.logExportText) {
-                    Label("导出日志", systemImage: "square.and.arrow.up")
-                }
-                .disabled(service.logLines.isEmpty)
-                if service.logLines.isEmpty {
-                    Text("暂无日志").foregroundStyle(.secondary)
-                } else {
-                    ForEach(Array(service.logLines.enumerated()), id: \.offset) { _, line in
-                        Text(line)
-                            .font(.system(.footnote, design: .monospaced))
-                            .textSelection(.enabled)
-                    }
-                }
-            }
+            AftermarketBoxKeyLogSection(title: "响应日志")
         }
         .navigationTitle("蓝牙钥匙")
         .onAppear {
@@ -143,5 +129,40 @@ struct AftermarketBoxKeyView: View {
             service.refreshStatus()
             service.start()
         }
+    }
+}
+
+/// 蓝牙钥匙感应/响应日志区（蓝牙钥匙页与「我的」页共用同一份日志与导出）。
+struct AftermarketBoxKeyLogSection: View {
+    var title: String = "蓝牙钥匙感应日志"
+    @ObservedObject private var service = AftermarketBoxKeyService.shared
+
+    var body: some View {
+        Section(title) {
+            ShareLink(item: service.logExportText) {
+                Label("导出日志", systemImage: "square.and.arrow.up")
+            }
+            .disabled(service.logLines.isEmpty)
+            if service.logLines.isEmpty {
+                Text("暂无日志").foregroundStyle(.secondary)
+            } else {
+                ForEach(Array(service.logLines.enumerated()), id: \.offset) { _, line in
+                    Text(line)
+                        .font(.system(.footnote, design: .monospaced))
+                        .textSelection(.enabled)
+                }
+            }
+        }
+    }
+}
+
+/// 「我的」页入口点开的独立日志页，内容与蓝牙钥匙页日志区一致。
+struct AftermarketBoxKeyLogView: View {
+    var body: some View {
+        List {
+            AftermarketBoxKeyLogSection()
+        }
+        .navigationTitle("蓝牙钥匙感应日志")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }

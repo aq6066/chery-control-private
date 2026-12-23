@@ -137,18 +137,3 @@ private struct UpdatePackageShareSheet: UIViewControllerRepresentable {
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }
 
-struct UpdateEntryButton: View {
-    @EnvironmentObject var service: AppUpdateService
-    @State private var showingUpdate = false
-    var body: some View {
-        Button { showingUpdate = true } label: {
-            HStack {
-                Image(systemName: "arrow.down.circle")
-                Text("版本 " + service.currentVersion + " · 检查更新")
-            }.font(.footnote).frame(maxWidth: .infinity)
-        }
-        .sheet(isPresented: $showingUpdate) {
-            NavigationStack { AppUpdateView().toolbar { Button("完成") { showingUpdate = false } } }
-        }
-    }
-}

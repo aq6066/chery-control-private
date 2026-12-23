@@ -363,6 +363,8 @@ struct GarageView: View {
     @AppStorage("chery.tyreUnit") private var tyreUnitRaw = TyrePressureUnit.bar.rawValue
     @ObservedObject private var macroStore = VehicleMacroStore.shared
     @ObservedObject private var homeTopLayout = HomeTopLayoutStore.shared
+    @ObservedObject private var boxKey = AftermarketBoxKeyService.shared
+    @State private var showBoxNotConnected = false
     @State private var pendingConfirm: VehicleAction?
     @State private var pendingMacro: VehicleMacro?
     @State private var editingMacro: VehicleMacro?
@@ -482,6 +484,12 @@ struct GarageView: View {
             }
         }
         .animation(.snappy(duration: 0.25), value: model.banner)
+        .alert("蓝牙盒子未连接", isPresented: $showBoxNotConnected) {
+            Button("扫描连接") { boxKey.start() }
+            Button("知道了", role: .cancel) {}
+        } message: {
+            Text("当前状态：\(boxKey.state.label)。连上盒子后再点蓝牙开锁/关锁。")
+        }
         .onAppear { model.requestAutomaticRefresh() }
         .confirmationDialog(closureOperation == "tailgate" ? "尾门控制" : "天窗控制", isPresented: Binding(get: { closureOperation != nil }, set: { if !$0 { closureOperation = nil } }), titleVisibility: .visible) {
             if closureOperation == "tailgate", let car = model.selected {
@@ -653,6 +661,24 @@ struct GarageView: View {
                     trigger(running ? .engineStop : .engineStart)
                 }
             }
+            .disabled(controlsDisabled)
+            // 盒子控制（蓝牙直连，手动不受感应判定限制；与远程控车分开，不随远程忙碌禁用）
+            HStack(spacing: 10) {
+                homeBigCard(title: "蓝牙开锁",
+                            subtitle: boxKey.isConnected ? "盒子已连接" : "盒子未连接",
+                            icon: "lock.open.fill", tint: .purple, theme: theme,
+                            loading: false) {
+                    boxManual(.unlock)
+                }
+                .opacity(boxKey.isConnected ? 1 : 0.65)
+                homeBigCard(title: "蓝牙关锁",
+                            subtitle: boxKey.isConnected ? "盒子已连接" : "盒子未连接",
+                            icon: "lock.fill", tint: .purple, theme: theme,
+                            loading: false) {
+                    boxManual(.lock)
+                }
+                .opacity(boxKey.isConnected ? 1 : 0.65)
+            }
             LazyVGrid(columns: gridColumns, spacing: 10) {
                 homeGridCard(title: "空调调温", icon: "thermometer.snowflake", tint: .cyan, theme: theme) { showClimate = true }
                 homeGridCard(title: "车窗通风", icon: "wind", tint: .teal, theme: theme,
@@ -667,8 +693,20 @@ struct GarageView: View {
                 }
                 homeGridCard(title: "车辆位置", icon: "location.fill", tint: .green, theme: theme) { showLocation = true }
             }
+            .disabled(controlsDisabled)
         }
-        .disabled(controlsDisabled)
+    }
+
+    /// 首页盒子手动开关锁：直发 service 手动命令，不走感应判定；
+    /// 未连接不发帧，刷新状态后弹提示（提示里可点扫描连接）。
+    private func boxManual(_ command: AftermarketBoxKeyService.Command) {
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        if boxKey.isConnected {
+            boxKey.send(command)
+        } else {
+            boxKey.refreshStatus()
+            showBoxNotConnected = true
+        }
     }
 
     private func homeBigCard(title: String, subtitle: String, icon: String, tint: Color, theme: StudioTheme,
@@ -864,6 +902,45 @@ struct GarageView: View {
         return theme.accent
     }
 
+    /// 右上角蓝牙盒子状态胶囊：状态 + RSSI 强度，实时跟随 service；
+    /// 点按刷新状态，未连接时开始扫描连接。
+    private func boxStatusCapsule(theme: StudioTheme) -> some View {
+        Button {
+            if boxKey.isConnected { boxKey.refreshStatus() } else { boxKey.start() }
+        } label: {
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(boxKey.isConnected ? Color.green : Color.gray)
+                    .frame(width: 7, height: 7)
+                Text(boxStatusText)
+                    .font(.system(size: 11, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(theme.primaryText)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 34)
+            .background(theme.pillSurface, in: Capsule())
+            .overlay(Capsule().stroke(theme.borderGradient, lineWidth: 1))
+            .shadow(color: theme.cardShadow, radius: 6, y: 2)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("蓝牙盒子\(boxKey.state.label)")
+    }
+
+    private var boxStatusText: String {
+        switch boxKey.state {
+        case .connected:
+            if let rssi = boxKey.currentRSSI { return "蓝牙 \(Int(rssi)) dBm" }
+            return "蓝牙已连接"
+        case .scanning: return "扫描中"
+        case .connecting: return "连接中"
+        case .bluetoothOff: return "蓝牙未开"
+        case .idle: return "未连接"
+        case .error: return "蓝牙错误"
+        }
+    }
+
     private func topBar(theme: StudioTheme) -> some View {
         HStack(spacing: 10) {
             if model.vehicles.count > 1, let car = model.selected {
@@ -923,6 +1000,7 @@ struct GarageView: View {
 
             Spacer()
 
+            boxStatusCapsule(theme: theme)
 
             // Quick Light/Dark Toggle
             Button {
@@ -1665,13 +1743,13 @@ struct ProfileTabView: View {
                             Divider().overlay(theme.divider).padding(.leading, 58)
 
                             NavigationLink {
-                                DiagnosticView()
+                                AftermarketBoxKeyLogView()
                             } label: {
                                 StudioNavRow(
-                                    icon: "exclamationmark.bubble",
-                                    iconBg: theme.accent,
-                                    title: "问题反馈",
-                                    subtitle: "遇到问题时查看和导出记录",
+                                    icon: "antenna.radiowaves.left.and.right",
+                                    iconBg: Color(red: 0.20, green: 0.65, blue: 0.85),
+                                    title: "蓝牙钥匙感应日志",
+                                    subtitle: "查看感应开锁 / 上锁记录与导出日志",
                                     theme: theme
                                 )
                             }
@@ -1679,13 +1757,13 @@ struct ProfileTabView: View {
                             Divider().overlay(theme.divider).padding(.leading, 58)
 
                             NavigationLink {
-                                AppUpdateView()
+                                DiagnosticView()
                             } label: {
                                 StudioNavRow(
-                                    icon: "arrow.down.app.fill",
-                                    iconBg: theme.statusReady,
-                                    title: "检查更新",
-                                    subtitle: "查看版本与安装包校验",
+                                    icon: "exclamationmark.bubble",
+                                    iconBg: theme.accent,
+                                    title: "问题反馈",
+                                    subtitle: "遇到问题时查看和导出记录",
                                     theme: theme
                                 )
                             }
