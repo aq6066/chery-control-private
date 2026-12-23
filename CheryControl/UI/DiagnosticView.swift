@@ -66,7 +66,6 @@ struct DiagnosticView: View {
             Text("只删这台手机上的记录，不影响钥匙和其他设置。")
                 .font(.caption).foregroundStyle(.secondary)
         }
-        sniffSection
     }
 
     // MARK: - 调试包：完整诊断
@@ -93,7 +92,6 @@ struct DiagnosticView: View {
                 .font(.caption).foregroundStyle(.secondary)
             Button("清空本机日志", role: .destructive) { confirmingClear = true }
         }
-        sniffSection
     }
 
     // MARK: - 广播采样

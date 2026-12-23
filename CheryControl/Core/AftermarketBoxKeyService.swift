@@ -113,15 +113,32 @@ final class AftermarketBoxKeyService: NSObject, ObservableObject {
     // 感应判定（2026-12-23 用户实测走近开锁慢、走远上锁正常，只提速开锁）：
     // 采样 1 秒 → 0.5 秒；开锁用最近 3 点平均（跨度 1 秒）+ 连续 3 次命中
     // （首末命中跨度 1 秒），比原 5 点平均 + 1 秒采样连续 3 次灵敏。
-    // 上锁等比换算保持原时间跨度不变：9 点平均（跨度 4 秒）+ 连续 5 次
-    // （首末命中跨度 2 秒），与原 5 点/连续 3 次（1 秒采样）等效，不提速。
+    // 上锁用 9 点平均（跨度 4 秒）平滑。
     // 防误开保留：仍须连续命中、滞回区、已开锁不重发、同方向 30 秒冷却。
+    //
+    // 绕车误上锁防护（2026-12-23 用户实测：副驾旁解锁后绕车头到主驾，
+    // 车身遮挡使信号短暂变弱，会先闭锁再解锁）三层：
+    // ① 开锁宽限期：任一开锁帧发出后 10 秒内不上锁、不积累走远命中，
+    //    覆盖刚解锁就绕车头/开门上车这段；代价是解锁后立刻走远，
+    //    上锁最多推迟到宽限期满后再走持续确认。
+    // ② 持续弱确认：上锁须 9 点平均 ≤ 上锁阈值连续 11 次命中
+    //    （0.5 秒采样，首末跨度 5 秒）才发帧。绕车头的遮挡凹陷
+    //    一般只有几秒，平均值短暂跌破阈值凑不满 5 秒；真走远
+    //    信号持续弱，只是比原连续 5 次（跨度 2 秒）晚约 3 秒上锁。
+    // ③ 回升取消：走远命中积累中，3 点平均（短窗，反应快）一旦回升到
+    //    上锁阈值 + 8 dB 以上，说明人已回到信号较好处（绕到主驾一侧），
+    //    立即清零上锁计时，不等 9 点平均慢慢爬回来。开/上锁阈值
+    //    间隔不足 8 dB 时此层被开锁分支覆盖（回升到开锁阈值即清零）。
     private let rssiPollInterval: TimeInterval = 0.5
     private let unlockWindowSamples = 3
     private let unlockDebounceSamples = 3
     private let lockWindowSamples = 9
-    private let lockDebounceSamples = 5
+    private let lockDebounceSamples = 11
     private let proximityCooldown: TimeInterval = 30  // 同方向 30 秒内不重发
+    private let unlockGracePeriod: TimeInterval = 10  // 开锁后宽限期，期间不上锁
+    private let lockRecoveryMargin: Double = 8  // 短窗回升到上锁阈值+此值取消上锁计时
+    private var lastUnlockSentAt: Date = .distantPast  // 最近一次开锁帧发出时刻（宽限期起算）
+    private var graceLogShownForUnlockAt: Date?  // 同一次宽限期只记一条日志
     // 感应关锁后确认：延迟 20 秒给车况上云时间，再刷新车辆状态核对 isLocked。
     private let lockConfirmationDelay: TimeInterval = 20
     private var lockConfirmationTask: Task<Void, Never>?
@@ -142,6 +159,12 @@ final class AftermarketBoxKeyService: NSObject, ObservableObject {
     private var reconnectStandbyTask: Task<Void, Never>?
     private var lastEngineGuardLogAt: Date = .distantPast
     private var lastLeaveGuardNotifyAt: Date = .distantPast
+    // 离车守护误报优化（2026-12-23 用户实测）：断开瞬间快照可能是上锁前的
+    // 旧车况（云端未更新），直接判定会误报未关锁。断开后等 5 秒刷新一次
+    // 车况，确认仍未锁/未熄火才通知；期间重连上（回到车边）则取消判定。
+    private let leaveGuardRefreshDelay: TimeInterval = 5
+    private var leaveGuardTask: Task<Void, Never>?
+    private var leaveGuardGeneration = 0
 
     private let serviceUUID = CBUUID(string: "6E400001-B5A3-F393-E0A9-E50E24DCCA9E")
     private let rxUUID = CBUUID(string: "6E400002-B5A3-F393-E0A9-E50E24DCCA9E")
@@ -373,7 +396,10 @@ final class AftermarketBoxKeyService: NSObject, ObservableObject {
         }
         lastCommandAt = now
         if command == .lock { proximityLocked = true }
-        if command == .unlock { proximityLocked = false }
+        if command == .unlock {
+            proximityLocked = false
+            lastUnlockSentAt = now  // 开锁宽限期起算：10 秒内感应不上锁（绕车防误锁）
+        }
         if reason == .proximityThreshold {
             lastProximityActionAt = now
             lastProximityCommand = command
@@ -511,41 +537,86 @@ final class AftermarketBoxKeyService: NSObject, ObservableObject {
         }
     }
 
-    /// 离车守护（借鉴简车）：感应开启时蓝牙断开，结合最近车况快照，
-    /// 未锁车或未熄火发通知兜底。只用 5 分钟内新鲜快照，防旧车况误报；
-    /// 已发出关锁（感应锁状态为已上锁）不报未锁，关锁确认流程在跑时不重复报；
-    /// 10 分钟内只报一次，防连接抖动刷通知。
+    /// 离车守护（借鉴简车 + 2026-12-23 误报优化）：感应开启时蓝牙断开，
+    /// 不拿断开瞬间的快照直接判定（可能是上锁前旧车况、云端还没更新，
+    /// 用户实测车辆已锁熄火仍误报未关锁）；等 5 秒用 App 已有刷新
+    /// （AppModel.refresh）重新获取一次车况，确认仍未锁/未熄火才通知，
+    /// 已锁熄火不报。期间重连上（回到车边）、感应关闭、手动断开则取消；
+    /// 已发出关锁（感应锁状态为已上锁）不报未锁，关锁确认流程在跑时
+    /// 不重复报；刷新后快照仍须 5 分钟内新鲜，10 分钟内只报一次。
     private func checkLeaveGuardOnDisconnect() {
         guard proximityEnabled, !userDisconnected, central?.state == .poweredOn else { return }
         guard lockConfirmationTask == nil else {
             log("离车守护：关锁确认进行中，跳过（由确认流程负责提醒）")
             return
         }
-        let snapshot = AppModel.shared.snapshot
+        leaveGuardTask?.cancel()
+        leaveGuardGeneration += 1
+        let generation = leaveGuardGeneration
+        log("离车守护：蓝牙已断开，\(Int(leaveGuardRefreshDelay)) 秒后刷新车况再判定是否提醒")
+        leaveGuardTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(self?.leaveGuardRefreshDelay ?? 5))
+            guard let self, !Task.isCancelled,
+                  generation == self.leaveGuardGeneration else { return }
+            await self.evaluateLeaveGuardAfterRefresh(generation: generation)
+        }
+    }
+
+    private func evaluateLeaveGuardAfterRefresh(generation: Int) async {
+        defer { if generation == leaveGuardGeneration { leaveGuardTask = nil } }
+        guard proximityEnabled, !userDisconnected else {
+            log("离车守护：等待期间感应已关闭或手动断开，取消判定")
+            return
+        }
+        guard !isConnected else {
+            log("离车守护：等待期间蓝牙已重连（回到车边），取消判定")
+            return
+        }
+        guard lockConfirmationTask == nil else {
+            log("离车守护：关锁确认进行中，跳过（由确认流程负责提醒）")
+            return
+        }
+        guard Date().timeIntervalSince(lastLeaveGuardNotifyAt) > 600 else {
+            log("离车守护：10 分钟内已提醒过，不重复刷新判定")
+            return
+        }
+        let model = AppModel.shared
+        guard model.loggedIn, !model.isDemo else {
+            log("离车守护：App 未登录真实账号，无法刷新车况确认，不发通知")
+            return
+        }
+        // 重新获取一次车况再判定。refresh 在 isBusy 时直接返回，
+        // 故等空闲后重试，最多约 15 秒（与关锁确认同一口径）。
+        for attempt in 0..<4 {
+            await model.refresh()
+            if !model.isBusy { break }
+            if attempt < 3 { try? await Task.sleep(for: .seconds(5)) }
+            guard generation == leaveGuardGeneration else { return }
+        }
+        guard generation == leaveGuardGeneration else { return }
+        guard !isConnected else {
+            log("离车守护：刷新期间蓝牙已重连（回到车边），取消判定")
+            return
+        }
+        let snapshot = model.snapshot
         let age = VehicleDataAge.date(snapshot.updatedAt).map { Date().timeIntervalSince($0) }
         guard let age, age <= 300 else {
-            log("离车守护：车况快照缺失或已过期（\(snapshotDescription(snapshot))），不发通知")
+            log("离车守护：刷新后车况快照缺失或已过期（\(snapshotDescription(snapshot))），不发通知")
             return
         }
         var problems: [String] = []
         if snapshot.isLocked == false, proximityLocked != true { problems.append("车辆未关锁") }
         if snapshot.isEngineRunning == true { problems.append("发动机未熄火") }
         guard !problems.isEmpty else {
-            log("离车守护：断开时车况正常（\(snapshotDescription(snapshot))），不发通知")
-            return
-        }
-        guard Date().timeIntervalSince(lastLeaveGuardNotifyAt) > 600 else {
-            log("离车守护：\(problems.joined(separator: "、"))，但 10 分钟内已提醒过，不重复发")
+            log("离车守护：刷新后车况正常（\(snapshotDescription(snapshot))），不发通知")
             return
         }
         lastLeaveGuardNotifyAt = Date()
-        let detail = "蓝牙已断开，最近车况显示\(problems.joined(separator: "、"))，请检查车辆。"
+        let detail = "蓝牙已断开，刷新车况后仍显示\(problems.joined(separator: "、"))，请检查车辆。"
         log("离车守护：\(detail)（\(snapshotDescription(snapshot))）")
-        Task { @MainActor [weak self] in
-            await self?.postLocalNotification(
-                title: "离车守护提醒", body: detail,
-                identifier: "aftermarket-leave-guard-\(Int(Date().timeIntervalSince1970))")
-        }
+        await postLocalNotification(
+            title: "离车守护提醒", body: detail,
+            identifier: "aftermarket-leave-guard-\(Int(Date().timeIntervalSince1970))")
     }
 
     /// 快照状态一行描述，供判定日志细化共用。
@@ -678,8 +749,8 @@ final class AftermarketBoxKeyService: NSObject, ObservableObject {
         if rssiSamples.count > lockWindowSamples {
             rssiSamples.removeFirst(rssiSamples.count - lockWindowSamples)
         }
-        // 开锁用最近 3 点平均（灵敏），上锁/显示用 9 点平均
-        // （0.5 秒采样下跨度 4 秒，与原 5 点/1 秒采样等效，上锁不提速）。
+        // 开锁用最近 3 点平均（灵敏，兼作上锁计时的回升取消信号），
+        // 上锁/显示用 9 点平均（0.5 秒采样下跨度 4 秒，平滑遮挡凹陷）。
         func average(last count: Int) -> Double {
             let window = rssiSamples.suffix(count)
             return window.reduce(0, +) / Double(window.count)
@@ -728,6 +799,27 @@ final class AftermarketBoxKeyService: NSObject, ObservableObject {
             log("感应：走近（\(detail)），自动开锁（\(snapshotDescription(snapshot))）")
             send(.unlock, reason: .proximityThreshold)
         } else if lockAvg <= lockThreshold {
+            // 绕车误上锁防护①：开锁后宽限期内不上锁、不积累走远命中
+            // （副驾解锁后绕车头到主驾，遮挡凹陷落在这段时间里）。
+            let sinceUnlock = Date().timeIntervalSince(lastUnlockSentAt)
+            if sinceUnlock < unlockGracePeriod {
+                if graceLogShownForUnlockAt != lastUnlockSentAt {
+                    graceLogShownForUnlockAt = lastUnlockSentAt
+                    log("感应判定：信号变弱（平滑 \(String(format: "%.1f", lockAvg)) dBm ≤ 上锁阈值 \(Int(lockThreshold))），但开锁后 \(Int(unlockGracePeriod)) 秒宽限期内，跳过上锁")
+                }
+                resetProximityCounters()
+                return
+            }
+            // 绕车误上锁防护③：短窗（3 点平均）已回升到上锁阈值 + 8 dB 以上，
+            // 说明人回到信号较好处，只是 9 点平均还没爬回来，取消上锁计时。
+            if unlockAvg >= lockThreshold + lockRecoveryMargin {
+                if farCount > 0 {
+                    log("感应判定：信号回升（短窗 \(String(format: "%.1f", unlockAvg)) dBm ≥ 上锁阈值+\(Int(lockRecoveryMargin))），取消上锁计时（已积累 \(farCount)/\(lockDebounceSamples)）")
+                }
+                resetProximityCounters()
+                return
+            }
+            // 防护②：须持续弱连续 11 次命中（跨度 5 秒）才上锁，见参数注释。
             farCount += 1; nearCount = 0
             guard farCount >= lockDebounceSamples else { return }
             let hits = farCount
@@ -872,7 +964,7 @@ extension AftermarketBoxKeyService: CBCentralManagerDelegate {
             let wasConnected = self.isConnected
             self.log("连接断开\(error.map { "：\($0.localizedDescription)" } ?? "")")
             // 上锁只靠走远阈值在断开前触发；断开后不补发，避免与阈值上锁重复。
-            // 离车守护：断开时快照未锁/未熄火发通知兜底（不发关锁帧）。
+            // 离车守护：断开 5 秒后刷新车况，确认仍未锁/未熄火才通知（不发关锁帧）。
             if wasConnected { self.checkLeaveGuardOnDisconnect() }
             if error != nil { self.consecutiveConnectFailures += 1 }
             self.cleanupConnection()
