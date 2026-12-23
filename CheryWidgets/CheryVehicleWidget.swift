@@ -183,9 +183,36 @@ struct VehicleWidgetView: View {
         if hasSticker {
             stickerView.frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if let carImage = WidgetCarImage.image(dark: colorScheme == .dark) {
+            // Same studio image as the home page (Studio3DCarView), shrunk
+            // proportionally: aspectFit shows the whole frame with no
+            // stretch or crop, and the same edge-fade masks blend it into
+            // the background instead of a clipped rounded card.
             Image(uiImage: carImage)
-                .resizable().scaledToFill()
-                .clipShape(RoundedRectangle(cornerRadius: small ? 10 : 14))
+                .resizable().scaledToFit()
+                .mask(
+                    LinearGradient(
+                        stops: [
+                            .init(color: .clear, location: 0.0),
+                            .init(color: .black, location: 0.14),
+                            .init(color: .black, location: 0.86),
+                            .init(color: .clear, location: 1.0),
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+                .mask(
+                    LinearGradient(
+                        stops: [
+                            .init(color: .clear, location: 0.0),
+                            .init(color: .black, location: 0.10),
+                            .init(color: .black, location: 0.90),
+                            .init(color: .clear, location: 1.0),
+                        ],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                )
                 .accessibilityLabel("车辆图")
         } else {
             Image(systemName: "car.side.fill")

@@ -3,7 +3,6 @@ import SwiftUI
 struct TyreStatusStrip: View {
     let readings: [TyreReading]
     var embedded = false
-    @Environment(\.appAccent) private var themeAccent
     @Environment(\.dynamicTypeSize) private var dynamicType
     @AppStorage("chery.tyrePressureUnit") private var unitRaw = TyrePressureUnit.bar.rawValue
     @AppStorage("chery.showTyreTemperature") private var showTyreTemperature = true
@@ -25,9 +24,10 @@ struct TyreStatusStrip: View {
                 if showTyreTemperature { Text(tyre.temperatureText).foregroundStyle(.secondary) }
             }.font(dynamicType.isAccessibilitySize ? .caption : .system(size: 9)).lineLimit(1).minimumScaleFactor(0.8)
             HStack(alignment: .firstTextBaseline, spacing: 2) {
-                Text(tyre.pressureText(unit: unit)).font(.system(size: 17, weight: .semibold, design: .rounded))
+                // 与下方门窗「已关好」同字号字重（.subheadline semibold），正常胎压同为 Color.green
+                Text(tyre.pressureText(unit: unit)).font(.subheadline.weight(.semibold))
                     .monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
-                Text(unit.rawValue).font(.system(size: 8)).foregroundStyle(.secondary).fixedSize()
+                Text(unit.rawValue).font(.caption.weight(.semibold)).fixedSize()
             }.foregroundStyle(pressureColor(for: tyre))
         }.padding(.horizontal, 10)
             .overlay(alignment: .trailing) { if index < readings.count - 1 && !dynamicType.isAccessibilitySize { Rectangle().fill(.white.opacity(0.10)).frame(width: 1, height: 28) } }
@@ -42,7 +42,7 @@ struct TyreStatusStrip: View {
         if tyre.pressureKPa == nil {
             return Color.secondary
         }
-        return themeAccent
+        return Color.green
     }
 
     private func accessibilityText(for tyre: TyreReading) -> String {

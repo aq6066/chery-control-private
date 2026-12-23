@@ -821,6 +821,21 @@ struct GarageView: View {
         }.buttonStyle(.plain)
     }
 
+    // 门/窗状态小格：浅灰底（tileSurface，与卡片白底区分）+ 标题/状态两行，门窗共用统一排版
+    private func closureCell(title: String, value: String, color: Color, theme: StudioTheme) -> some View {
+        VStack(spacing: 3) {
+            Text(title)
+                .font(.caption).foregroundStyle(theme.secondaryText)
+                .lineLimit(1).minimumScaleFactor(0.8)
+            Text(value)
+                .font(.subheadline.weight(.semibold)).foregroundStyle(color)
+                .lineLimit(1).minimumScaleFactor(0.8)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 9)
+        .background(theme.tileSurface, in: RoundedRectangle(cornerRadius: 12))
+    }
+
     @ViewBuilder
     private func statusSection(car: Vehicle, theme: StudioTheme) -> some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -834,39 +849,27 @@ struct GarageView: View {
             // 具体哪扇门未关：四门 + 尾箱逐个显示（云端 frontLeftDoor 等单独字段）
             let doorReadings = closure.readings.filter { $0.kind != .window }
             if !doorReadings.isEmpty {
-                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
                     ForEach(doorReadings) { reading in
-                        VStack(spacing: 2) {
-                            Text(reading.title)
-                                .font(.caption).foregroundStyle(theme.secondaryText)
-                            Text(reading.state == .closed ? "已关好" : reading.label)
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(reading.state == .notClosed ? theme.statusWarn
-                                                 : reading.state == .closed ? Color.green : theme.secondaryText)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
-                        .background(theme.pillSurface, in: RoundedRectangle(cornerRadius: 12))
+                        closureCell(title: reading.title,
+                                    value: reading.state == .closed ? "已关好" : reading.label,
+                                    color: reading.state == .notClosed ? theme.statusWarn
+                                           : reading.state == .closed ? Color.green : theme.secondaryText,
+                                    theme: theme)
                     }
                 }
             }
             // 四扇车窗逐个显示（云端 frontLeftWindowState 等单独字段，已解析进 windowReadings）；
-            // 无逐扇数据时才退回车窗汇总一行，避免与上方门窗汇总重复。
+            // 与车门同款小格、四扇一排对齐；无逐扇数据时才退回车窗汇总一行。
             if !model.snapshot.windowReadings.isEmpty {
-                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4), spacing: 8) {
                     ForEach(model.snapshot.windowReadings) { reading in
-                        VStack(spacing: 2) {
-                            Text(reading.position.title + "车窗")
-                                .font(.caption).foregroundStyle(theme.secondaryText)
-                            Text(reading.state == .closed ? "已关好" : reading.label)
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(reading.state == .closed ? Color.green
-                                                 : reading.state == .unknown ? theme.secondaryText
-                                                 : theme.statusWarn)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
-                        .background(theme.pillSurface, in: RoundedRectangle(cornerRadius: 12))
+                        closureCell(title: reading.position.title + "车窗",
+                                    value: reading.state == .closed ? "已关好" : reading.label,
+                                    color: reading.state == .closed ? Color.green
+                                           : reading.state == .unknown ? theme.secondaryText
+                                           : theme.statusWarn,
+                                    theme: theme)
                     }
                 }
             } else if let windowState = model.snapshot.windowState {
