@@ -1,13 +1,22 @@
 import AppIntents
 import Foundation
 
-/// 后装蓝牙钥匙盒子快捷指令（桌面小组件为云端车控组件、
-/// 主 App 用 NoWidgets entitlements 且未嵌入小组件扩展，故只做 App Intents；
-/// 用户可把快捷指令添加到主屏幕，效果接近小组件按钮）。
+/// 后装蓝牙钥匙盒子快捷指令。共享车况小组件的蓝牙按钮不直接用这两个
+/// Intent（它们只在主 App target，小组件扩展引用不到），而是走
+/// CheryWidgetShared 的 WidgetControlIntent 分支，最终同样调下面的
+/// performBoxKeyCommand——两条路都在主 App 进程执行，扩展进程不碰蓝牙。
 /// 执行时确保蓝牙服务在跑，等连上盒子（最多约 8 秒）再发帧。
 
 @MainActor
-private func performBoxKeyCommand(_ command: AftermarketBoxKeyService.Command) async -> String {
+func performBoxKeyCommand(_ command: AftermarketBoxKeyService.Command,
+                          reason: AftermarketBoxKeyService.SendReason = .manual) async -> String {
+    await performBoxKeyCommandResult(command, reason: reason).text
+}
+
+/// 同上，但带是否已发送，供组合场景按宏失败策略决定停不停后续步骤。
+@MainActor
+func performBoxKeyCommandResult(_ command: AftermarketBoxKeyService.Command,
+                                reason: AftermarketBoxKeyService.SendReason = .manual) async -> (sent: Bool, text: String) {
     let service = AftermarketBoxKeyService.shared
     service.ensureCentral()
     service.start()
@@ -16,10 +25,10 @@ private func performBoxKeyCommand(_ command: AftermarketBoxKeyService.Command) a
         try? await Task.sleep(for: .seconds(0.5))
     }
     guard service.isConnected else {
-        return "未连上蓝牙钥匙盒子，\(command.title)未发送。请靠近车辆后重试。"
+        return (false, "未连上蓝牙钥匙盒子，\(command.title)未发送。请靠近车辆后重试。")
     }
-    service.send(command)
-    return "已通过蓝牙钥匙盒子发送\(command.title)指令。"
+    service.send(command, reason: reason)
+    return (true, "已通过蓝牙钥匙盒子发送\(command.title)指令。")
 }
 
 struct BoxKeyUnlockIntent: AppIntent {

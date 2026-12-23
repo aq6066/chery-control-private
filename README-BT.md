@@ -61,6 +61,6 @@
 - 自动发布 workflow：本地新增 `.github/workflows/release.yml`（tag `v*` 触发，macos-26-intel 编译未签名 IPA，softprops/action-gh-release 建 Release 上传）。**只写本地未上传**；Muse GitHub App 无 workflows 权限，需用户手动粘贴到 GitHub 才生效。
 
 ## 桌面小组件（2026-12-22 启用）
-主 App 已去掉 WIDGETS_DISABLED、entitlements 换回 Config/CheryApp.entitlements（App Group group.f6ec5d42554c0b3a.1（用户证书描述文件授权组）），CheryWidgets（app.serval4238.taurus3258.widgets）已嵌入主 App。组件显示续航/油量/锁状态并带可配置控车按钮，数据经 App Group 共享、主 App 刷新车况时写入并 reload timeline。设置页「桌面小组件」可同步车辆。签名注意：主 App Bundle ID 已改为用户证书描述文件的固定标识 app.serval4238.taurus3258，扩展均以其为前缀（.widgets/.watch/.watch.complications），App Group 保持证书授权组 .1（手表 .2）。换证书需同步改 Bundle ID 与 App Group；装上是新 App，需重新登录、感应重设。
+主 App 已去掉 WIDGETS_DISABLED、entitlements 换回 Config/CheryApp.entitlements（App Group group.f6ec5d42554c0b3a.1（用户证书描述文件授权组）），CheryWidgets（app.serval4238.taurus3258.widgets）已嵌入主 App。组件显示续航/油量/锁状态并带可配置控车按钮，状态行右侧常驻显示数据刷新时间（「更新 HH:mm」，非当天带月日；旧缓存无刷新时刻时退回显示云端「上报」时间，独立控制组件不显示），数据经 App Group 共享、主 App 刷新车况时写入并 reload timeline。设置页「桌面小组件」可同步车辆。共享车况组件新增蓝牙开锁/关锁可配置按钮（默认带上，已添加的组件需长按编辑勾选；独立控制组件不显示这两个按钮）：按钮走 WidgetControlIntent 的蓝牙分支、ForegroundContinuableIntent 在主 App 后台进程调 performBoxKeyCommand 等连接发帧，扩展进程不碰蓝牙；需设备解锁认证、在车辆蓝牙范围内，未连上不发送，结果通知反馈，日志原因记「小组件」。签名注意：主 App Bundle ID 已改为用户证书描述文件的固定标识 app.serval4238.taurus3258，扩展均以其为前缀（.widgets/.watch/.watch.complications），App Group 保持证书授权组 .1（手表 .2）。换证书需同步改 Bundle ID 与 App Group；装上是新 App，需重新登录、感应重设。
 
 <!-- 2026-12-23 重新触发编译 -->

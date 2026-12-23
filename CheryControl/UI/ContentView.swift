@@ -354,6 +354,76 @@ struct LoginView: View {
 
 // MARK: - Tab 1: Garage Console
 
+/// 首页右上角蓝牙胶囊点按弹出的状态窗口：连接状态、设备名、
+/// RSSI 强度（实时跟随 service 的 1 秒轮询）、感应开关/阈值简要，
+/// 以及原胶囊点按的扫描连接 / 刷新状态操作。
+private struct BoxKeyStatusSheet: View {
+    @ObservedObject private var service = AftermarketBoxKeyService.shared
+    @Environment(\.dismiss) private var dismiss
+
+    private var deviceName: String? {
+        switch service.state {
+        case .connecting(let name), .connected(let name): return name
+        case .bluetoothOff, .idle, .scanning, .error: return nil
+        }
+    }
+
+    /// RSSI 条形强度：-100 dBm 为空、-40 dBm 为满，线性映射。
+    private var rssiFraction: Double {
+        guard let rssi = service.currentRSSI else { return 0 }
+        return min(1, max(0, (rssi + 100) / 60))
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("连接状态") {
+                    HStack(spacing: 8) {
+                        Circle()
+                            .fill(service.isConnected ? Color.green : Color.gray)
+                            .frame(width: 9, height: 9)
+                        Text(service.state.label)
+                    }
+                    LabeledContent("设备", value: deviceName ?? "—")
+                    LabeledContent("蓝牙强度") {
+                        Text(service.currentRSSI.map { "\(Int($0)) dBm" } ?? "未连接")
+                            .monospacedDigit()
+                    }
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Color.gray.opacity(0.25))
+                            Capsule()
+                                .fill(service.isConnected ? Color.green : Color.gray)
+                                .frame(width: geo.size.width * rssiFraction)
+                        }
+                    }
+                    .frame(height: 8)
+                    .animation(.easeInOut(duration: 0.3), value: service.currentRSSI)
+                }
+                Section("感应模式") {
+                    LabeledContent("走近开锁 / 走远上锁", value: service.proximityEnabled ? "已开启" : "已关闭")
+                    if service.proximityEnabled {
+                        LabeledContent("开锁阈值", value: "\(Int(service.unlockThreshold)) dBm")
+                        LabeledContent("上锁阈值", value: "\(Int(service.lockThreshold)) dBm")
+                    }
+                }
+                Section {
+                    Button("扫描连接") { service.start() }
+                    Button("刷新状态") { service.refreshStatus() }
+                }
+            }
+            .navigationTitle("蓝牙钥匙状态")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                }
+            }
+            .onAppear { service.refreshStatus() }
+        }
+    }
+}
+
 struct GarageView: View {
     @EnvironmentObject var model: AppModel
     @Environment(\.colorScheme) private var colorScheme
@@ -365,6 +435,7 @@ struct GarageView: View {
     @ObservedObject private var homeTopLayout = HomeTopLayoutStore.shared
     @ObservedObject private var boxKey = AftermarketBoxKeyService.shared
     @State private var showBoxNotConnected = false
+    @State private var showBoxStatus = false
     @State private var pendingConfirm: VehicleAction?
     @State private var pendingMacro: VehicleMacro?
     @State private var editingMacro: VehicleMacro?
@@ -556,6 +627,11 @@ struct GarageView: View {
         }
         .sheet(item: $editingMacro) { macro in
             MacroEditorSheet(existing: macro)
+        }
+        .sheet(isPresented: $showBoxStatus) {
+            BoxKeyStatusSheet()
+                .presentationDetents([.medium])
+                .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $showClimate) {
             ClimateSheet()
@@ -774,7 +850,26 @@ struct GarageView: View {
                     }
                 }
             }
-            if let windowState = model.snapshot.windowState {
+            // 四扇车窗逐个显示（云端 frontLeftWindowState 等单独字段，已解析进 windowReadings）；
+            // 无逐扇数据时才退回车窗汇总一行，避免与上方门窗汇总重复。
+            if !model.snapshot.windowReadings.isEmpty {
+                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                    ForEach(model.snapshot.windowReadings) { reading in
+                        VStack(spacing: 2) {
+                            Text(reading.position.title + "车窗")
+                                .font(.caption).foregroundStyle(theme.secondaryText)
+                            Text(reading.state == .closed ? "已关好" : reading.label)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(reading.state == .closed ? Color.green
+                                                 : reading.state == .unknown ? theme.secondaryText
+                                                 : theme.statusWarn)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                        .background(theme.pillSurface, in: RoundedRectangle(cornerRadius: 12))
+                    }
+                }
+            } else if let windowState = model.snapshot.windowState {
                 Label("车窗：\(windowState)", systemImage: "window.vertical.closed")
                     .foregroundStyle(theme.primaryText)
             }
@@ -903,10 +998,10 @@ struct GarageView: View {
     }
 
     /// 右上角蓝牙盒子状态胶囊：状态 + RSSI 强度，实时跟随 service；
-    /// 点按刷新状态，未连接时开始扫描连接。
+    /// 点按弹出状态窗口（连接状态/设备名/RSSI/感应设置，扫描与刷新在弹窗内）。
     private func boxStatusCapsule(theme: StudioTheme) -> some View {
         Button {
-            if boxKey.isConnected { boxKey.refreshStatus() } else { boxKey.start() }
+            showBoxStatus = true
         } label: {
             HStack(spacing: 5) {
                 Circle()

@@ -120,8 +120,6 @@ struct AftermarketBoxKeyView: View {
                     }
                 }
             }
-
-            AftermarketBoxKeyLogSection(title: "响应日志")
         }
         .navigationTitle("蓝牙钥匙")
         .onAppear {
@@ -132,7 +130,7 @@ struct AftermarketBoxKeyView: View {
     }
 }
 
-/// 蓝牙钥匙感应/响应日志区（蓝牙钥匙页与「我的」页共用同一份日志与导出）。
+/// 蓝牙钥匙感应日志区（只在「我的」页日志页显示）。
 struct AftermarketBoxKeyLogSection: View {
     var title: String = "蓝牙钥匙感应日志"
     @ObservedObject private var service = AftermarketBoxKeyService.shared
@@ -156,7 +154,7 @@ struct AftermarketBoxKeyLogSection: View {
     }
 }
 
-/// 「我的」页入口点开的独立日志页，内容与蓝牙钥匙页日志区一致。
+/// 「我的」页入口点开的独立日志页。
 struct AftermarketBoxKeyLogView: View {
     var body: some View {
         List {

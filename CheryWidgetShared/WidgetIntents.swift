@@ -20,6 +20,16 @@ struct WidgetControlIntent: AppIntent {
         try requireAppProcess()
         #else
         let store = WidgetStore()
+        // 蓝牙盒子命令不走云端 VehicleAction：本 Intent 在主 App 进程执行
+        // （ForegroundContinuableIntent，扩展侧 perform 只抛错），直接调
+        // 蓝牙服务等连接后发帧；认证由上面的 authenticationPolicy 保证。
+        if command == .bluetoothUnlock || command == .bluetoothLock {
+            feedback = await performBoxKeyCommand(command == .bluetoothUnlock ? .unlock : .lock, reason: .widget)
+            store.setMessage(feedback, vehicleID: vehicleID)
+            await WidgetFeedback.shared.send(title: command.title, message: feedback, vin: vehicleID)
+            WidgetCenter.shared.reloadTimelines(ofKind: WidgetStore.kind)
+            return .result(dialog: IntentDialog(stringLiteral: feedback))
+        }
         guard let action = VehicleAction(rawValue: command.rawValue) else { throw WidgetExecutionError() }
         do {
             if AppModel.shared.confirmAllActions || (vehicleID.hasPrefix("zhiyun:") && command == .airOff) {

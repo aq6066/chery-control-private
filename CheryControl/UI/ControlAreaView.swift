@@ -15,6 +15,7 @@ struct ControlAreaView: View {
     @State private var pendingControl: ConfiguredControl?
     @State private var pendingResolved: ConfiguredControl?
     @State private var confirmControl = false
+    @State private var bluetoothSending = false
 
     private let gridColumns = [
         GridItem(.flexible(), spacing: 10),
@@ -79,6 +80,43 @@ struct ControlAreaView: View {
                                 }
                             }
                         }
+                        .padding(.horizontal, 18)
+                    }
+
+                    // 后装蓝牙钥匙盒子：本地蓝牙指令，不走云端功能配置/权限
+                    if showBluetoothSection {
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack(spacing: 8) {
+                                Image(systemName: "key.horizontal.fill")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(theme.accent)
+                                Text("蓝牙钥匙")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(theme.primaryText)
+                                Text("2")
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(theme.secondaryText)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(theme.pillSurface, in: Capsule())
+                                Spacer()
+                            }
+                            .padding(.horizontal, 4)
+                            LazyVGrid(columns: gridColumns, spacing: 10) {
+                                Button { sendBluetooth(.unlock) } label: {
+                                    bluetoothCard(title: "蓝牙开锁", icon: "key.horizontal.fill", theme: theme)
+                                }
+                                .disabled(bluetoothSending)
+                                Button { sendBluetooth(.lock) } label: {
+                                    bluetoothCard(title: "蓝牙关锁", icon: "key.horizontal", theme: theme)
+                                }
+                                .disabled(bluetoothSending)
+                            }
+                        }
+                        .padding(14)
+                        .background(theme.dockSurface, in: RoundedRectangle(cornerRadius: 20))
+                        .overlay(RoundedRectangle(cornerRadius: 20).stroke(theme.borderGradient, lineWidth: 1))
+                        .shadow(color: theme.cardShadow, radius: 8, y: 3)
                         .padding(.horizontal, 18)
                     }
 
@@ -148,7 +186,7 @@ struct ControlAreaView: View {
                             }
                         }
 
-                        if allItems.isEmpty {
+                        if allItems.isEmpty && !showBluetoothSection {
                             ContentUnavailableView("暂无匹配功能", systemImage: "magnifyingglass", description: Text("试试其他关键词。"))
                                 .padding(.top, 40)
                         }
@@ -192,6 +230,43 @@ struct ControlAreaView: View {
         } message: {
             Text("\(car.name) · VIN 尾号 \(car.shortVIN)\n" + (pendingResolved?.basicAction?.confirmHint(for: car) ?? "将按默认或已选参数执行。"))
         }
+    }
+
+    private var showBluetoothSection: Bool {
+        (selectedCategory == nil || selectedCategory == .body) &&
+        (searchText.isEmpty || "蓝牙钥匙蓝牙开锁蓝牙关锁".localizedCaseInsensitiveContains(searchText))
+    }
+
+    private func sendBluetooth(_ command: AftermarketBoxKeyService.Command) {
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        bluetoothSending = true
+        model.banner = .working("正在连接蓝牙钥匙盒子…")
+        Task {
+            let result = await performBoxKeyCommandResult(command, reason: .allFeatures)
+            model.banner = result.sent ? .success(result.text) : .failure(result.text)
+            bluetoothSending = false
+        }
+    }
+
+    private func bluetoothCard(title: String, icon: String, theme: StudioTheme) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: icon)
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(theme.accent)
+                .frame(width: 24)
+            Text(title)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(theme.primaryText)
+                .lineLimit(2)
+                .multilineTextAlignment(.leading)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(theme.tileSurface, in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(theme.borderGradient, lineWidth: 0.8))
+        .opacity(bluetoothSending ? 0.5 : 1)
     }
 
     private func handleTap(_ item: ConfiguredControl) {

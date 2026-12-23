@@ -1,4 +1,5 @@
 #if !WIDGETS_DISABLED
+import Foundation
 import WidgetKit
 
 @MainActor enum WidgetBridge {
@@ -25,7 +26,7 @@ import WidgetKit
     }
     private static func apply(_ state: VehicleSnapshot, to record: inout WidgetVehicleRecord) {
         record.range = state.rangeKm; record.fuel = state.fuelPercent
-        record.locked = state.isLocked; record.reportTime = state.updatedAt
+        record.locked = state.isLocked; record.reportTime = state.updatedAt; record.refreshedAt = Date()
     }
 }
 

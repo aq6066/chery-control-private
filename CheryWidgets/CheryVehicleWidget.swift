@@ -7,7 +7,7 @@ struct VehicleWidgetEntry: TimelineEntry {
     let cache: WidgetCache
     let vehicle: WidgetVehicleRecord?
     var standalone = false
-    var buttons: [WidgetCommand] = [.lock, .windowClose, .airOn, .findCar]
+    var buttons: [WidgetCommand] = [.bluetoothUnlock, .bluetoothLock, .lock, .windowClose, .airOn, .findCar]
     var buttonLayout = ""
     var sticker: WidgetSticker = .none
     var stickerCode = ""
@@ -34,7 +34,9 @@ struct VehicleWidgetView: View {
     private var small: Bool { family == .systemSmall }
     private var large: Bool { family == .systemLarge }
     private var selected: [WidgetCommand] {
-        WidgetLayoutPolicy.commands(selection: entry.buttons.map(\.rawValue), code: entry.buttonLayout, allowed: Set(WidgetCommand.allCases.map(\.rawValue))).compactMap(WidgetCommand.init(rawValue:))
+        let commands = WidgetLayoutPolicy.commands(selection: entry.buttons.map(\.rawValue), code: entry.buttonLayout, allowed: Set(WidgetCommand.allCases.map(\.rawValue))).compactMap(WidgetCommand.init(rawValue:))
+        // 蓝牙按钮只给共享车况组件；独立控制即使布局码里写了也不显示。
+        return entry.standalone ? commands.filter { $0 != .bluetoothUnlock && $0 != .bluetoothLock } : commands
     }
     private var shown: [WidgetCommand] { Array(selected.prefix(WidgetLayoutPolicy.capacity(small: small, large: large))) }
     private var hasSticker: Bool { entry.sticker != .none }
@@ -52,8 +54,12 @@ struct VehicleWidgetView: View {
                         }
                     }
                     if !entry.standalone {
-                        Text("\(car.range) km · 油量 \(car.fuel)% · \(car.locked.map { $0 ? "已锁" : "未锁" } ?? "未知")")
-                            .font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8).privacySensitive()
+                        HStack(spacing: 4) {
+                            Text("\(car.range) km · 油量 \(car.fuel)% · \(car.locked.map { $0 ? "已锁" : "未锁" } ?? "未知")")
+                                .lineLimit(1).minimumScaleFactor(0.8).privacySensitive()
+                            Spacer(minLength: 0)
+                            Text(refreshLabel(car)).lineLimit(1).fixedSize()
+                        }.font(.system(size: 10)).foregroundStyle(.secondary)
                     } else if !small || shown.count <= 2 {
                         Text("VIN 尾号 \(car.shortVIN)").font(.system(size: 10)).foregroundStyle(.secondary).privacySensitive()
                     }
@@ -78,8 +84,8 @@ struct VehicleWidgetView: View {
                     if selected.count > shown.count {
                         Text("另有 \(selected.count - shown.count) 项未显示，请减少按钮或换大号组件")
                             .font(.system(size: 9)).foregroundStyle(.orange).lineLimit(2)
-                    } else if !small && !entry.standalone {
-                        Text(car.message.isEmpty ? "上报 \(car.reportTime)" : car.message)
+                    } else if !small && !entry.standalone && !car.message.isEmpty {
+                        Text(car.message)
                             .font(.system(size: 9)).foregroundStyle(.secondary).lineLimit(1)
                     }
                     if entry.sticker == .custom && WidgetStickerCode.imageData(entry.stickerCode) == nil {
@@ -97,6 +103,20 @@ struct VehicleWidgetView: View {
         }.foregroundStyle(.white)
             .environment(\.colorScheme, .dark)
             .containerBackground(Color(red: 0.055, green: 0.07, blue: 0.075), for: .widget)
+    }
+    private func refreshLabel(_ car: WidgetVehicleRecord) -> String {
+        // Prefer when the app last wrote fresh data; old caches only have the cloud report time.
+        if let refreshedAt = car.refreshedAt {
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.dateFormat = Calendar.current.isDateInToday(refreshedAt) ? "HH:mm" : "MM-dd HH:mm"
+            return "更新 \(formatter.string(from: refreshedAt))"
+        }
+        let report = car.reportTime
+        guard report.count == 19 else { return report }
+        let today = DateFormatter()
+        today.locale = Locale(identifier: "en_US_POSIX"); today.dateFormat = "yyyy-MM-dd"
+        return report.hasPrefix(today.string(from: Date())) ? "上报 \(report.dropFirst(11).prefix(5))" : "上报 \(report.dropFirst(5).prefix(11))"
     }
     private func buttonGrid(_ car: WidgetVehicleRecord, commands: [WidgetCommand], columns: Int) -> some View {
         // Eager rows give all button counts a deterministic, non-scrolling layout.
@@ -149,7 +169,7 @@ struct CheryVehicleWidget: Widget {
     var body: some WidgetConfiguration {
         AppIntentConfiguration(kind: WidgetStore.kind, intent: ConfigureVehicleWidget.self, provider: VehicleWidgetProvider()) { entry in
             VehicleWidgetView(entry: entry)
-        }.configurationDisplayName("奇瑞车控 · 共享车况").description("直接在桌面控制爱车、刷新车况并查询回执。需登录和解锁设备。")
+        }.configurationDisplayName("奇瑞车控 · 共享车况").description("直接在桌面控制爱车、刷新车况并查询回执；蓝牙开锁/关锁经后装盒子执行，需在车辆蓝牙范围内。需登录和解锁设备。")
             .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
     }
 }
@@ -164,7 +184,7 @@ struct StandaloneVehicleWidgetProvider: AppIntentTimelineProvider {
     }
     private func entry(_ configuration: ConfigureStandaloneWidget) -> VehicleWidgetEntry {
         VehicleWidgetEntry(date: .now, cache: WidgetCache(),
-            vehicle: StandaloneWidgetConfiguration.vehicle(vin: configuration.vin, name: configuration.name, provider: configuration.service.rawValue), standalone: true, buttons: configuration.buttons, buttonLayout: configuration.buttonLayout, sticker: configuration.sticker, stickerCode: configuration.stickerCode)
+            vehicle: StandaloneWidgetConfiguration.vehicle(vin: configuration.vin, name: configuration.name, provider: configuration.service.rawValue), standalone: true, buttons: configuration.buttons.filter { $0 != .bluetoothUnlock && $0 != .bluetoothLock }, buttonLayout: configuration.buttonLayout, sticker: configuration.sticker, stickerCode: configuration.stickerCode)
     }
 }
 struct CheryStandaloneVehicleWidget: Widget {

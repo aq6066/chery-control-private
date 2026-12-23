@@ -2,7 +2,7 @@
 import SwiftUI
 
 struct WidgetLayoutEditorView: View {
-    @State private var selected: [WidgetCommand] = [.lock, .windowClose, .airOn, .findCar]
+    @State private var selected: [WidgetCommand] = [.bluetoothUnlock, .bluetoothLock, .lock, .windowClose, .airOn, .findCar]
     @State private var message = ""
     var body: some View {
         List {

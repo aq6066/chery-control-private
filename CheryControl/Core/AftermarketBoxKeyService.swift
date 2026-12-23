@@ -279,6 +279,9 @@ final class AftermarketBoxKeyService: NSObject, ObservableObject {
 
     enum SendReason: String {
         case manual = "手动"
+        case widget = "小组件"
+        case macro = "组合场景"
+        case allFeatures = "全部功能"
         case proximityThreshold = "感应阈值"
         case lockRetry = "关锁未确认补发"
     }

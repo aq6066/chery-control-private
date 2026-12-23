@@ -9,6 +9,7 @@ struct WidgetVehicleRecord: Codable, Identifiable, Equatable, Sendable {
     var fuel = "—"
     var locked: Bool?
     var reportTime = "等待刷新"
+    var refreshedAt: Date?
     var message = ""
     var shortVIN: String { String(id.suffix(4)) }
 }

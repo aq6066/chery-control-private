@@ -11,6 +11,9 @@ enum MacroStepKind: String, CaseIterable, Codable, Identifiable {
     case defrost
     case lock
     case unlock
+    // 后装蓝牙钥匙盒子（与远程锁车/解锁区分；rawValue 新增，旧已存宏解码不受影响）
+    case bluetoothUnlock
+    case bluetoothLock
     case windowClose
     case windowVent
     case windowOpen
@@ -30,6 +33,8 @@ enum MacroStepKind: String, CaseIterable, Codable, Identifiable {
         case .defrost: return "前挡除霜"
         case .lock: return "锁车"
         case .unlock: return "解锁"
+        case .bluetoothUnlock: return "蓝牙开锁"
+        case .bluetoothLock: return "蓝牙关锁"
         case .windowClose: return "关车窗"
         case .windowVent: return "车窗通风"
         case .windowOpen: return "开车窗"
@@ -47,6 +52,8 @@ enum MacroStepKind: String, CaseIterable, Codable, Identifiable {
         case .defrost: return "windshield.front.and.heat.waves"
         case .lock: return "lock.fill"
         case .unlock: return "lock.open.fill"
+        case .bluetoothUnlock: return "key.horizontal.fill"
+        case .bluetoothLock: return "key.horizontal"
         case .windowClose: return "arrow.up.to.line"
         case .windowVent: return "wind"
         case .windowOpen: return "arrow.down.to.line"
@@ -206,6 +213,12 @@ final class VehicleMacroStore: ObservableObject {
         case .airOff: await model.perform(.airOff)
         case .lock: await model.perform(.lock)
         case .unlock: await model.perform(.unlock)
+        case .bluetoothUnlock, .bluetoothLock:
+            // 等连上盒子（最多约 8 秒）再发帧；未连上置 failure，
+            // run() 按宏现有策略停止后续步骤，不卡死。
+            let command: AftermarketBoxKeyService.Command = step.kind == .bluetoothUnlock ? .unlock : .lock
+            let result = await performBoxKeyCommandResult(command, reason: .macro)
+            model.banner = result.sent ? .success(result.text) : .failure(result.text)
         case .windowClose: await model.perform(.windowClose)
         case .windowVent: await model.perform(.windowVent)
         case .windowOpen: await model.perform(.windowOpen)
