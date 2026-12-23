@@ -62,7 +62,8 @@ import WidgetKit
     }
     private static func apply(_ state: VehicleSnapshot, to record: inout WidgetVehicleRecord) {
         record.range = state.rangeKm; record.fuel = state.fuelPercent
-        record.locked = state.isLocked; record.reportTime = state.updatedAt; record.refreshedAt = Date()
+        record.locked = state.isLocked; record.engineRunning = state.isEngineRunning
+        record.reportTime = state.updatedAt; record.refreshedAt = Date()
         // Carry per-door/window/trunk closure state so the widget lock
         // capsule can name the exact part left open, in red.
         let closure = VehicleClosureStatus(snapshot: state)

@@ -672,21 +672,20 @@ struct GarageView: View {
 
 
     private func statsCard(car: Vehicle, theme: StudioTheme) -> some View {
-        HStack(spacing: 0) {
+        let lockText = model.snapshot.isLocked == true ? "车辆已锁" : model.snapshot.isLocked == false ? "未锁车" : "未知"
+        let engineText = model.snapshot.isEngineRunning == true ? "发动中" : model.snapshot.isEngineRunning == false ? "已熄火" : nil
+        let statusText = engineText.map { "\(lockText)，\($0)" } ?? lockText
+        return HStack(spacing: 0) {
             statCell(value: model.snapshot.fuelPercent, label: "油量 %", theme: theme)
             Divider().frame(height: 36)
             statCell(value: model.snapshot.rangeKm, label: "续航 km", theme: theme)
             Divider().frame(height: 36)
             statCell(value: model.snapshot.odometerKm, label: "里程 km", theme: theme)
             Divider().frame(height: 36)
-            VStack(spacing: 3) {
-                HStack(spacing: 4) {
-                    Circle().fill(model.snapshot.isLocked == true ? Color.green : Color.orange).frame(width: 7, height: 7)
-                    Text(model.snapshot.isLocked == true ? "已锁车" : model.snapshot.isLocked == false ? "未锁车" : "未知")
-                        .font(.headline).foregroundStyle(model.snapshot.isLocked == true ? Color.green : Color.orange)
-                }
-                Text("车辆状态").font(.caption).foregroundStyle(theme.secondaryText)
-            }.frame(maxWidth: .infinity)
+            statusCell(value: statusText,
+                       label: "车辆状态",
+                       color: model.snapshot.isLocked == true ? Color.green : Color.orange,
+                       theme: theme)
         }
         .padding(.vertical, 14)
         .background(theme.pillSurface, in: RoundedRectangle(cornerRadius: 22))
@@ -696,9 +695,24 @@ struct GarageView: View {
 
     private func statCell(value: String, label: String, theme: StudioTheme) -> some View {
         VStack(spacing: 3) {
-            Text(value).font(.title3.bold()).foregroundStyle(theme.primaryText).lineLimit(1).minimumScaleFactor(0.7)
-            Text(label).font(.caption).foregroundStyle(theme.secondaryText)
+            Text(value).font(.title3.bold()).foregroundStyle(theme.primaryText).lineLimit(1).minimumScaleFactor(0.6)
+            Text(label).font(.caption).foregroundStyle(theme.secondaryText).lineLimit(1).minimumScaleFactor(0.8)
         }.frame(maxWidth: .infinity)
+    }
+
+    private func statusCell(value: String, label: String, color: Color, theme: StudioTheme) -> some View {
+        VStack(spacing: 3) {
+            HStack(spacing: 4) {
+                Circle().fill(color).frame(width: 7, height: 7)
+                Text(value)
+                    .font(.subheadline.weight(.semibold)).foregroundStyle(color)
+                    .lineLimit(1).minimumScaleFactor(0.6)
+            }
+            Text(label).font(.caption).foregroundStyle(theme.secondaryText).lineLimit(1).minimumScaleFactor(0.8)
+        }
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(label)：\(value)")
     }
 
     private func segmentBar(theme: StudioTheme) -> some View {
@@ -1905,6 +1919,20 @@ struct ProfileTabView: View {
                                     iconBg: Color(red: 0.35, green: 0.56, blue: 0.98),
                                     title: "首页顶部自定义",
                                     subtitle: "上下位置 · 车况栏位标题与绑定字段",
+                                    theme: theme
+                                )
+                            }
+
+                            Divider().overlay(theme.divider).padding(.leading, 58)
+
+                            NavigationLink {
+                                VersionHistoryView()
+                            } label: {
+                                StudioNavRow(
+                                    icon: "clock.arrow.circlepath",
+                                    iconBg: Color(red: 0.45, green: 0.45, blue: 0.55),
+                                    title: "版本与更新记录",
+                                    subtitle: "当前 v\(VersionHistoryView.currentVersion) · 历史版本更新内容",
                                     theme: theme
                                 )
                             }

@@ -8,6 +8,8 @@ struct WidgetVehicleRecord: Codable, Identifiable, Equatable, Sendable {
     var range = "—"
     var fuel = "—"
     var locked: Bool?
+    // Engine state from the app snapshot; optional so old caches decode.
+    var engineRunning: Bool?
     // Specific unclosed parts from the app snapshot, e.g. "左前车窗、尾箱未关".
     // Optional so caches written before these fields existed still decode.
     var unclosedDetail: String?

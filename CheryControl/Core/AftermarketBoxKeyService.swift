@@ -110,10 +110,17 @@ final class AftermarketBoxKeyService: NSObject, ObservableObject {
         UserDefaults.standard.string(forKey: "aftermarket.proximity.lastAction")
             .flatMap(Command.init(rawValue:))
     }()
-    // 感应判定：第 22 次包参数（1 秒采样 + 5 点平均 + 连续 3 次）。
-    // 2026-12-22 用户复测开锁延迟可接受，提速改动已还原，不要再改。
+    // 感应判定（2026-12-23 用户实测走近开锁慢、走远上锁正常，只提速开锁）：
+    // 采样 1 秒 → 0.5 秒；开锁用最近 3 点平均（跨度 1 秒）+ 连续 3 次命中
+    // （首末命中跨度 1 秒），比原 5 点平均 + 1 秒采样连续 3 次灵敏。
+    // 上锁等比换算保持原时间跨度不变：9 点平均（跨度 4 秒）+ 连续 5 次
+    // （首末命中跨度 2 秒），与原 5 点/连续 3 次（1 秒采样）等效，不提速。
+    // 防误开保留：仍须连续命中、滞回区、已开锁不重发、同方向 30 秒冷却。
+    private let rssiPollInterval: TimeInterval = 0.5
+    private let unlockWindowSamples = 3
     private let unlockDebounceSamples = 3
-    private let lockDebounceSamples = 3
+    private let lockWindowSamples = 9
+    private let lockDebounceSamples = 5
     private let proximityCooldown: TimeInterval = 30  // 同方向 30 秒内不重发
     // 感应关锁后确认：延迟 20 秒给车况上云时间，再刷新车辆状态核对 isLocked。
     private let lockConfirmationDelay: TimeInterval = 20
@@ -552,7 +559,7 @@ final class AftermarketBoxKeyService: NSObject, ObservableObject {
 
     // MARK: 阈值校准向导
 
-    /// 采集约 5 秒 RSSI 多点平均（currentRSSI 本身是 5 点滑动平均，
+    /// 采集约 5 秒 RSSI 多点平均（currentRSSI 本身是 9 点滑动平均，
     /// 再对其采样 5 次取平均，减小单点抖动）。未连接/无数据返回 nil。
     func collectCalibrationRSSI() async -> Double? {
         guard isConnected else { return nil }
@@ -616,7 +623,7 @@ final class AftermarketBoxKeyService: NSObject, ObservableObject {
         // DispatchSourceTimer 而非 Timer：后台 runloop 挂起时 Timer 更易停摆；
         // 已连接 + bluetooth-central 下 readRSSI 回调可唤醒 App。
         let timer = DispatchSource.makeTimerSource(queue: .main)
-        timer.schedule(deadline: .now() + 1, repeating: 1)
+        timer.schedule(deadline: .now() + rssiPollInterval, repeating: rssiPollInterval)
         timer.setEventHandler { [weak self] in
             Task { @MainActor in
                 guard let self else { return }
@@ -668,12 +675,18 @@ final class AftermarketBoxKeyService: NSObject, ObservableObject {
 
     private func handleRSSI(_ value: Int) {
         rssiSamples.append(Double(value))
-        if rssiSamples.count > 5 { rssiSamples.removeFirst(rssiSamples.count - 5) }
-        // 开锁/上锁/显示统一用 5 点滑动平均（第 22 次包参数）。
-        let avg = rssiSamples.reduce(0, +) / Double(rssiSamples.count)
-        let unlockAvg = avg
-        let lockAvg = avg
-        currentRSSI = avg
+        if rssiSamples.count > lockWindowSamples {
+            rssiSamples.removeFirst(rssiSamples.count - lockWindowSamples)
+        }
+        // 开锁用最近 3 点平均（灵敏），上锁/显示用 9 点平均
+        // （0.5 秒采样下跨度 4 秒，与原 5 点/1 秒采样等效，上锁不提速）。
+        func average(last count: Int) -> Double {
+            let window = rssiSamples.suffix(count)
+            return window.reduce(0, +) / Double(window.count)
+        }
+        let unlockAvg = average(last: unlockWindowSamples)
+        let lockAvg = average(last: lockWindowSamples)
+        currentRSSI = lockAvg
         guard proximityEnabled, isConnected else { return }
         // 上锁只保留走远阈值一条路径：原「断开后重连补发」与阈值上锁重复，
         // 已删除（2026-12-22 实测离车锁两次）。已上锁状态持久化，绝不重发。

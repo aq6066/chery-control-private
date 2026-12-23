@@ -176,22 +176,26 @@ struct VehicleWidgetView: View {
         // Red, naming the exact problem, when unlocked or any door/window/
         // trunk is open; green only when locked with everything confirmed
         // closed. Unreported closure state never reads as all-closed.
+        // Engine state rides along in the same capsule (e.g. 未锁车·发动中)
+        // so starting the engine after unlocking is visible at a glance;
+        // unreported engine state adds nothing rather than guessing.
+        let engine = car.engineRunning.map { $0 ? "·发动中" : "·已熄火" } ?? ""
         var problems: [String] = []
         if car.locked == false { problems.append("未锁车") }
         if let detail = car.unclosedDetail, !detail.isEmpty { problems.append(detail) }
         if !problems.isEmpty {
             return capsule(icon: "exclamationmark.triangle.fill",
-                           text: problems.joined(separator: "、"),
+                           text: problems.joined(separator: "、") + engine,
                            tint: .red,
                            background: Color.red.opacity(colorScheme == .dark ? 0.22 : 0.12))
         }
         if car.locked == true {
             if car.closureUnknown == true {
-                return capsule(icon: "lock.fill", text: "门窗状态待确认", tint: .orange)
+                return capsule(icon: "lock.fill", text: "门窗状态待确认" + engine, tint: .orange)
             }
-            return capsule(icon: "lock.fill", text: "车辆已锁", tint: mint)
+            return capsule(icon: "lock.fill", text: "车辆已锁" + engine, tint: mint)
         }
-        return capsule(icon: "lock.open.fill", text: "锁状态未知", tint: .secondary)
+        return capsule(icon: "lock.open.fill", text: "锁状态未知" + engine, tint: .secondary)
     }
     @ViewBuilder private func vehicleImage(_ car: WidgetVehicleRecord) -> some View {
         // Priority: configured sticker > home-page custom photo shared via

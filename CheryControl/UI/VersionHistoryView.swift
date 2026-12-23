@@ -1,0 +1,127 @@
+import SwiftUI
+
+/// 当前版本 + 历史版本更新记录（「我的 → 版本与更新记录」）。
+/// 记录内容随版本手工维护；当前版本号读 Bundle，不写死。
+struct VersionHistoryView: View {
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var theme: StudioTheme { StudioTheme(scheme: colorScheme) }
+
+    static var currentVersion: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "未知"
+    }
+
+    static var currentBuild: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—"
+    }
+
+    private struct Entry: Identifiable {
+        let version: String
+        let title: String
+        let items: [String]
+        var id: String { version }
+    }
+
+    private let entries: [Entry] = [
+        Entry(version: "v1.4", title: "发动机状态与开锁提速", items: [
+            "首页车辆状态合并显示发动机状态，如「未锁车，发动中」「车辆已锁，已熄火」",
+            "小组件锁状态同步显示发动机状态，未锁发动显示「未锁车·发动中」",
+            "感应走近开锁提速：采样 0.5 秒、最近 3 点平均判定，走远上锁不变",
+            "「我的」页增加当前版本与历史版本更新记录",
+        ]),
+        Entry(version: "v1.3", title: "瑞行车控", items: [
+            "改名瑞行车控，新图标浅色/深色自动切换（简约轿车 + 蓝牙钥匙）",
+            "小组件车图同步首页自定义车图，默认图车头朝左",
+            "小组件未锁车或门窗未关时红色提示具体部位",
+            "启动优化：先显示上次车况快照，车图后台解码，进 App 不再顿一下",
+        ]),
+        Entry(version: "v1.2", title: "油耗与小组件版式", items: [
+            "能源页增加平均油耗（L/100km，云端未上报显示「—」）",
+            "小组件改浅色简洁版式：大续航数字、右侧车图等比例、底部按钮",
+            "发动机发动时跳过走远自动上锁",
+            "蓝牙状态帧看门狗、重连失败退避、离车未锁/未熄火通知",
+            "感应判定日志细化（信号、阈值、命中次数、车况依据）",
+            "状态页胎压改同款绿色，车窗四扇一排排版",
+        ]),
+        Entry(version: "v1.1", title: "小组件蓝牙按钮", items: [
+            "蓝牙钥匙页删除日志，只保留「我的 → 蓝牙钥匙感应日志」",
+            "小组件增加蓝牙开锁/蓝牙关锁按钮与刷新时间",
+            "首页右上角蓝牙胶囊点击弹出连接状态与信号强度窗口",
+            "状态页四扇车窗逐个显示",
+            "组合场景与「全部功能」增加蓝牙开锁/关锁",
+        ]),
+        Entry(version: "v1.0", title: "蓝牙钥匙版", items: [
+            "掌车帝/51CarKey 盒子蓝牙开锁/关锁（只保留开关锁）",
+            "蓝牙感应模式：按信号强度走近开锁、走远上锁，带阈值校准向导",
+            "感应开锁前车辆已开锁且发动机发动则跳过；感应关锁后确认车况，未确认补发并通知",
+            "首页新排布：车辆图与胎压、油量/续航/里程/车辆状态、场景、控车/能源/状态",
+            "首页蓝牙开锁/关锁按钮与右上角蓝牙状态强度胶囊",
+            "桌面小组件（共享车况版与独立控制版）、蓝牙快捷指令",
+            "「我的」页精简，感应日志可导出",
+        ]),
+    ]
+
+    var body: some View {
+        ZStack {
+            theme.background.ignoresSafeArea()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("当前版本")
+                            .font(.caption)
+                            .foregroundStyle(theme.secondaryText)
+                        Text("瑞行车控 v\(Self.currentVersion)（build \(Self.currentBuild)）")
+                            .font(.title3.weight(.semibold))
+                            .foregroundStyle(theme.primaryText)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(16)
+                    .background(theme.dockSurface, in: RoundedRectangle(cornerRadius: 20))
+                    .overlay(RoundedRectangle(cornerRadius: 20).stroke(theme.borderGradient, lineWidth: 1))
+                    .shadow(color: theme.cardShadow, radius: 10, y: 4)
+
+                    ForEach(entries) { entry in
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 8) {
+                                Text(entry.version)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(theme.primaryText)
+                                Text(entry.title)
+                                    .font(.caption)
+                                    .foregroundStyle(theme.secondaryText)
+                                if entry.version == "v\(Self.currentVersion)" {
+                                    Text("当前")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(theme.statusReady)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(theme.statusReady.opacity(0.14), in: Capsule())
+                                }
+                                Spacer()
+                            }
+                            ForEach(entry.items, id: \.self) { item in
+                                HStack(alignment: .top, spacing: 6) {
+                                    Text("·")
+                                        .foregroundStyle(theme.secondaryText)
+                                    Text(item)
+                                        .font(.subheadline)
+                                        .foregroundStyle(theme.primaryText)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(16)
+                        .background(theme.dockSurface, in: RoundedRectangle(cornerRadius: 20))
+                        .overlay(RoundedRectangle(cornerRadius: 20).stroke(theme.borderGradient, lineWidth: 1))
+                        .shadow(color: theme.cardShadow, radius: 10, y: 4)
+                    }
+                }
+                .padding(.horizontal, 18)
+                .padding(.vertical, 14)
+            }
+        }
+        .navigationTitle("版本与更新记录")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
