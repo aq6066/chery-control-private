@@ -62,3 +62,5 @@
 
 ## 桌面小组件（2026-12-22 启用）
 主 App 已去掉 WIDGETS_DISABLED、entitlements 换回 Config/CheryApp.entitlements（App Group group.f6ec5d42554c0b3a.1（用户证书描述文件授权组）），CheryWidgets（app.serval4238.taurus3258.widgets）已嵌入主 App。组件显示续航/油量/锁状态并带可配置控车按钮，数据经 App Group 共享、主 App 刷新车况时写入并 reload timeline。设置页「桌面小组件」可同步车辆。签名注意：主 App Bundle ID 已改为用户证书描述文件的固定标识 app.serval4238.taurus3258，扩展均以其为前缀（.widgets/.watch/.watch.complications），App Group 保持证书授权组 .1（手表 .2）。换证书需同步改 Bundle ID 与 App Group；装上是新 App，需重新登录、感应重设。
+
+<!-- 2026-12-23 重新触发编译 -->
