@@ -29,8 +29,28 @@ struct VehicleWidgetProvider: AppIntentTimelineProvider {
 }
 struct VehicleWidgetView: View {
     @Environment(\.widgetFamily) private var family
+    @Environment(\.colorScheme) private var colorScheme
     let entry: VehicleWidgetEntry
-    private let mint = Color(red: 0.62, green: 0.94, blue: 0.71)
+    // Tank-style layout in the chosen light, minimal palette: model and
+    // update time top-left, a large range figure with status capsules,
+    // the studio car image on the right, configurable buttons along the
+    // bottom. Dark mode mirrors it in neutral grays for readability.
+    private var mint: Color {
+        colorScheme == .dark ? Color(red: 0.45, green: 0.85, blue: 0.55)
+                             : Color(red: 0.10, green: 0.55, blue: 0.30)
+    }
+    private var background: Color {
+        colorScheme == .dark ? Color(red: 0.11, green: 0.11, blue: 0.12)
+                             : Color(red: 0.97, green: 0.98, blue: 1.00)
+    }
+    private var buttonBackground: Color {
+        colorScheme == .dark ? Color(red: 0.17, green: 0.17, blue: 0.18)
+                             : Color(red: 1.00, green: 1.00, blue: 1.00)
+    }
+    private var capsuleBackground: Color {
+        colorScheme == .dark ? Color(red: 0.20, green: 0.20, blue: 0.21)
+                             : Color(red: 0.92, green: 0.94, blue: 0.96)
+    }
     private var small: Bool { family == .systemSmall }
     private var large: Bool { family == .systemLarge }
     private var selected: [WidgetCommand] {
@@ -40,46 +60,31 @@ struct VehicleWidgetView: View {
     }
     private var shown: [WidgetCommand] { Array(selected.prefix(WidgetLayoutPolicy.capacity(small: small, large: large))) }
     private var hasSticker: Bool { entry.sticker != .none }
-    private var stickerOnSide: Bool { !small && !large && hasSticker && !shown.isEmpty && shown.count <= 4 }
     var body: some View {
         GeometryReader { geometry in
-            VStack(alignment: .leading, spacing: small ? 5 : 7) {
+            VStack(alignment: .leading, spacing: small ? 6 : 8) {
                 if let car = entry.vehicle {
-                    HStack(spacing: 5) {
-                        Image(systemName: "car.side.fill").foregroundStyle(mint)
-                        Text(car.name).font(.caption.bold()).lineLimit(1).privacySensitive()
-                        Spacer(minLength: 0)
-                        if hasSticker && !large && !stickerOnSide && shown.count > 2 {
-                            stickerView.frame(width: small ? 28 : 48, height: 22)
-                        }
-                    }
-                    if !entry.standalone {
-                        HStack(spacing: 4) {
-                            Text("\(car.range) km · 油量 \(car.fuel)% · \(car.locked.map { $0 ? "已锁" : "未锁" } ?? "未知")")
-                                .lineLimit(1).minimumScaleFactor(0.8).privacySensitive()
-                            Spacer(minLength: 0)
-                            Text(refreshLabel(car)).lineLimit(1).fixedSize()
-                        }.font(.system(size: 10)).foregroundStyle(.secondary)
-                    } else if !small || shown.count <= 2 {
-                        Text("VIN 尾号 \(car.shortVIN)").font(.system(size: 10)).foregroundStyle(.secondary).privacySensitive()
-                    }
-                    if large || shown.isEmpty || (small && shown.count <= 2) {
-                        if hasSticker {
-                            stickerView.frame(maxWidth: .infinity, maxHeight: .infinity)
-                                .layoutPriority(-1)
-                        } else { Spacer(minLength: 0) }
-                    }
-                    if stickerOnSide {
-                        HStack(spacing: 10) {
-                            stickerView.frame(width: min(110, geometry.size.width * 0.34), height: max(30, geometry.size.height - 44))
-                            buttonGrid(car, commands: shown, columns: min(2, max(1, shown.count)))
-                        }.frame(maxHeight: .infinity)
-                    } else if !shown.isEmpty {
-                        buttonGrid(car, commands: shown, columns: WidgetLayoutPolicy.columns(count: shown.count, small: small))
-                            .frame(maxHeight: large ? nil : .infinity)
-                    } else if !hasSticker {
+                    heroView(car)
+                    if shown.isEmpty {
                         Text("长按组件 → 编辑小组件，自选按钮和顺序")
-                            .font(.caption2).foregroundStyle(.secondary).frame(maxHeight: .infinity)
+                            .font(.caption2).foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        // Medium keeps up to six buttons on one bottom row,
+                        // like the reference; more wrap to two rows.
+                        let columns = small ? min(2, shown.count)
+                            : large ? min(4, shown.count)
+                            : shown.count <= 6 ? shown.count : 4
+                        let rows = (shown.count + columns - 1) / columns
+                        if large && rows <= 2 {
+                            Spacer(minLength: 0)
+                            buttonGrid(car, commands: shown, columns: columns)
+                                .frame(height: CGFloat(rows) * 78 + CGFloat(rows - 1) * 8)
+                            Spacer(minLength: 0)
+                        } else {
+                            buttonGrid(car, commands: shown, columns: columns)
+                                .frame(maxHeight: .infinity)
+                        }
                     }
                     if selected.count > shown.count {
                         Text("另有 \(selected.count - shown.count) 项未显示，请减少按钮或换大号组件")
@@ -99,10 +104,94 @@ struct VehicleWidgetView: View {
                         .font(.caption).foregroundStyle(.secondary)
                     Spacer()
                 }
-            }.frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
-        }.foregroundStyle(.white)
-            .environment(\.colorScheme, .dark)
-            .containerBackground(Color(red: 0.055, green: 0.07, blue: 0.075), for: .widget)
+            }.padding(small ? 12 : 13)
+                .frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
+        }.containerBackground(background, for: .widget)
+    }
+    private func heroView(_ car: WidgetVehicleRecord) -> some View {
+        HStack(alignment: .top, spacing: small ? 6 : 10) {
+            VStack(alignment: .leading, spacing: small ? 3 : 5) {
+                HStack(spacing: 6) {
+                    Text(car.name)
+                        .font(.system(size: small ? 13 : 15, weight: .semibold))
+                        .lineLimit(1).minimumScaleFactor(0.75).privacySensitive()
+                    if !entry.standalone && !small {
+                        Text(refreshLabel(car))
+                            .font(.system(size: 10).monospacedDigit())
+                            .foregroundStyle(.secondary).lineLimit(1).fixedSize()
+                    }
+                }
+                if entry.standalone {
+                    Text("独立控制")
+                        .font(.system(size: small ? 22 : 30, weight: .bold))
+                        .lineLimit(1).minimumScaleFactor(0.8)
+                    capsule(icon: "number", text: "VIN 尾号 \(car.shortVIN)", tint: .secondary)
+                        .privacySensitive()
+                } else {
+                    HStack(alignment: .firstTextBaseline, spacing: 5) {
+                        Text(car.range)
+                            .font(.system(size: small ? 28 : large ? 48 : 36, weight: .bold))
+                            .monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
+                            .privacySensitive()
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text("可续航").font(.system(size: small ? 9 : 11))
+                            Text("km").font(.system(size: small ? 10 : 13, weight: .semibold))
+                        }.foregroundStyle(.secondary)
+                    }
+                    if let fuel = Int(car.fuel) {
+                        GeometryReader { bar in
+                            ZStack(alignment: .leading) {
+                                Capsule().fill(capsuleBackground)
+                                Capsule().fill(mint)
+                                    .frame(width: bar.size.width * CGFloat(min(max(fuel, 0), 100)) / 100)
+                            }
+                        }.frame(height: 3)
+                    }
+                    if small {
+                        lockCapsule(car)
+                    } else {
+                        HStack(spacing: 6) {
+                            capsule(icon: "fuelpump.fill", text: "油量 \(car.fuel)%", tint: .primary)
+                            lockCapsule(car)
+                        }
+                    }
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading)
+            vehicleImage
+                .frame(width: small ? 58 : large ? 190 : 138,
+                       height: small ? 64 : large ? 138 : 84)
+        }
+    }
+    private func capsule(icon: String, text: String, tint: Color) -> some View {
+        HStack(spacing: 3) {
+            Image(systemName: icon).font(.system(size: small ? 8 : 9, weight: .semibold))
+            Text(text).font(.system(size: small ? 9.5 : 10.5, weight: .medium))
+                .lineLimit(1).fixedSize()
+        }.foregroundStyle(tint)
+            .padding(.horizontal, 7).padding(.vertical, 3)
+            .background(capsuleBackground, in: Capsule())
+    }
+    private func lockCapsule(_ car: WidgetVehicleRecord) -> some View {
+        let locked = car.locked
+        return capsule(icon: locked == true ? "lock.fill" : "lock.open.fill",
+                       text: locked.map { $0 ? "车辆已锁" : "车辆已解锁" } ?? "锁状态未知",
+                       tint: locked == true ? mint : locked == false ? .orange : .secondary)
+    }
+    @ViewBuilder private var vehicleImage: some View {
+        // Downscaled StudioSUV copies embedded as base64 source
+        // (WidgetCarImageData.swift); a configured sticker replaces it.
+        if hasSticker {
+            stickerView.frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if let carImage = WidgetCarImage.image(dark: colorScheme == .dark) {
+            Image(uiImage: carImage)
+                .resizable().scaledToFill()
+                .clipShape(RoundedRectangle(cornerRadius: small ? 10 : 14))
+                .accessibilityLabel("车辆图")
+        } else {
+            Image(systemName: "car.side.fill")
+                .resizable().scaledToFit()
+                .accessibilityLabel("车辆图")
+        }
     }
     private func refreshLabel(_ car: WidgetVehicleRecord) -> String {
         // Prefer when the app last wrote fresh data; old caches only have the cloud report time.
@@ -120,13 +209,19 @@ struct VehicleWidgetView: View {
     }
     private func buttonGrid(_ car: WidgetVehicleRecord, commands: [WidgetCommand], columns: Int) -> some View {
         // Eager rows give all button counts a deterministic, non-scrolling layout.
-        VStack(spacing: 5) {
+        VStack(spacing: small ? 6 : 8) {
             ForEach(0..<((commands.count + columns - 1) / columns), id: \.self) { row in
-                HStack(spacing: 5) {
+                HStack(spacing: small ? 6 : 8) {
                     ForEach(Array(commands.dropFirst(row * columns).prefix(columns)), id: \.rawValue) { command in
                         commandButton(command, car: car)
                     }
-                }
+                    // Keep a short last row the same column width as full rows.
+                    if row == (commands.count - 1) / columns && commands.count % columns != 0 {
+                        ForEach(0..<(columns - commands.count % columns), id: \.self) { _ in
+                            Color.clear.frame(maxWidth: .infinity)
+                        }
+                    }
+                }.frame(maxHeight: .infinity)
             }
         }
     }
@@ -141,15 +236,24 @@ struct VehicleWidgetView: View {
                 Button(intent: WidgetControlIntent(vehicleID: car.id, command: command)) { buttonLabel(command) }
                     .disabled(car.platform == "zhiyun" && [.tailgateOpen, .tailgateClose].contains(command))
             }
-        }.buttonStyle(.plain).foregroundStyle(mint)
-            .background(mint.opacity(0.12), in: RoundedRectangle(cornerRadius: 9))
+        }.buttonStyle(.plain).foregroundStyle(.primary)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(buttonBackground,
+                        in: RoundedRectangle(cornerRadius: small ? 12 : 14))
+            .overlay(RoundedRectangle(cornerRadius: small ? 12 : 14)
+                        .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1))
             .accessibilityLabel(command.title)
     }
     private func buttonLabel(_ command: WidgetCommand) -> some View {
-        VStack(spacing: 3) {
-            Image(systemName: command.icon).font(.system(size: large ? 17 : 14))
-            Text(command.title).font(.system(size: 10)).lineLimit(1).minimumScaleFactor(0.8)
-        }.frame(maxWidth: .infinity).padding(.vertical, large ? 8 : 5)
+        VStack(spacing: 4) {
+            Image(systemName: command.icon)
+                .font(.system(size: small ? 14 : large ? 19 : 17, weight: .medium))
+                .foregroundStyle(mint)
+            Text(command.title)
+                .font(.system(size: small ? 10 : 11.5, weight: .semibold))
+                .lineLimit(1).minimumScaleFactor(0.8)
+        }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(.vertical, small ? 2 : 5).contentShape(Rectangle())
     }
     @ViewBuilder private var stickerView: some View {
         switch entry.sticker {
@@ -171,6 +275,7 @@ struct CheryVehicleWidget: Widget {
             VehicleWidgetView(entry: entry)
         }.configurationDisplayName("奇瑞车控 · 共享车况").description("直接在桌面控制爱车、刷新车况并查询回执；蓝牙开锁/关锁经后装盒子执行，需在车辆蓝牙范围内。需登录和解锁设备。")
             .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
+            .contentMarginsDisabled()
     }
 }
 
@@ -194,6 +299,7 @@ struct CheryStandaloneVehicleWidget: Widget {
         }.configurationDisplayName("奇瑞车控 · 独立控制")
             .description("无需应用组共享权限。填写完整 VIN，直接点组件控制车辆；不显示缓存车况。需保持 App 登录，操作可能要求设备验证。")
             .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
+            .contentMarginsDisabled()
     }
 }
 @main struct CheryWidgetBundle: WidgetBundle {

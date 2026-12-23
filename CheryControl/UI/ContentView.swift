@@ -896,6 +896,35 @@ struct GarageView: View {
             showHomeTopLayout = true
         }
 
+        // 平均油耗（云端 averageFuel，L/100km，已解析进 averageFuelConsumption）：
+        // 能源页固定显示；纯电不显示，车况条已自选油耗栏位时不重复。
+        if !car.isPureElectric
+            && !homeTopLayout.config.slots.contains(where: { $0.fieldKey == "average_fuel" }) {
+            HStack(spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 14).fill(Color.orange.opacity(0.16)).frame(width: 52, height: 52)
+                    Image(systemName: "fuelpump.fill").font(.title3).foregroundStyle(Color.orange)
+                }
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("平均油耗").font(.headline).foregroundStyle(theme.primaryText)
+                    Text(model.snapshot.averageFuelConsumption == "—" ? "云端未上报" : "云端上报")
+                        .font(.caption).foregroundStyle(theme.secondaryText)
+                }
+                Spacer(minLength: 0)
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    Text(model.snapshot.averageFuelConsumption)
+                        .font(.title2.bold()).foregroundStyle(theme.primaryText)
+                        .lineLimit(1).minimumScaleFactor(0.7)
+                    Text("L/100km").font(.caption).foregroundStyle(theme.secondaryText)
+                }
+            }
+            .padding(14).frame(maxWidth: .infinity, alignment: .leading)
+            .background(theme.pillSurface, in: RoundedRectangle(cornerRadius: 20))
+            .overlay(RoundedRectangle(cornerRadius: 20).stroke(theme.borderGradient, lineWidth: 1))
+            .padding(.horizontal, 18)
+            .padding(.top, 10)
+        }
+
         HStack(spacing: 6) {
             Image(systemName: model.isDemo ? "play.circle" : "cloud")
             Text(model.isDemo ? "演示车况" : (model.snapshot.freshnessNotice ?? "云端车况 · 按车辆上报时间显示"))
