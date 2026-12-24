@@ -1,4 +1,4 @@
-# 智联车控（云控/蓝牙钥匙版）
+# 瑞行车控（云控/蓝牙钥匙版）
 ## iOS
 
 需要 macOS、Xcode 和 iOS 17+。打开 `CheryControl.xcodeproj`，选择 CheryControl Scheme，在 Signing & Capabilities 中设置自己的开发团队和唯一 Bundle ID 后运行。未签名包需自行签名安装。
@@ -9,7 +9,7 @@
 
 ## 范围与验证
 
-本次 iOS 核心测试、iOS 模拟器构建、Android 单元测试和调试构建已通过。设备安装和真实车辆操作需自行验证。
+本次 iOS 核心测试、iOS 模拟器构建。设备安装和真实车辆操作需自行验证。
 
 非官方独立项目，使用者须拥有对应账号和车辆授权。软件免费，MIT 许可证。
 
