@@ -11,6 +11,14 @@ struct AftermarketBoxKeyView: View {
 
     private let primaryCommands: [AftermarketBoxKeyService.Command] = [.unlock, .lock]
 
+    private var batteryVoltageCaption: String {
+        guard let updatedAt = service.batteryVoltageUpdatedAt else { return "连上盒子后显示" }
+        let formatter = DateFormatter()
+        formatter.dateFormat = Calendar.current.isDateInToday(updatedAt) ? "HH:mm:ss" : "MM-dd HH:mm"
+        return service.isConnected ? "实时 · \(formatter.string(from: updatedAt))"
+                                   : "上次 · \(formatter.string(from: updatedAt))"
+    }
+
     private func recordCalibration(isDoor: Bool) {
         calibrating = true
         calibrationMessage = "正在采集信号（约 5 秒），请保持站位…"
@@ -45,6 +53,17 @@ struct AftermarketBoxKeyView: View {
                     service.refreshStatus()
                 } label: {
                     Label("刷新状态", systemImage: "arrow.clockwise")
+                }
+                HStack {
+                    Label("电瓶电压", systemImage: "car.batteryblock")
+                    Spacer()
+                    VStack(alignment: .trailing, spacing: 2) {
+                        Text(service.batteryVoltage.map { String(format: "%.1f V", $0) } ?? "—")
+                            .monospacedDigit()
+                        Text(batteryVoltageCaption)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 Toggle("断线自动重连", isOn: $service.autoReconnect)
             }

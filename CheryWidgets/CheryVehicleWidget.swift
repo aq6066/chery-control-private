@@ -62,7 +62,7 @@ struct VehicleWidgetView: View {
     private var hasSticker: Bool { entry.sticker != .none }
     var body: some View {
         GeometryReader { geometry in
-            VStack(alignment: .leading, spacing: small ? 6 : 8) {
+            VStack(alignment: .leading, spacing: small ? 5 : 7) {
                 if let car = entry.vehicle {
                     heroView(car)
                     if shown.isEmpty {
@@ -104,13 +104,13 @@ struct VehicleWidgetView: View {
                         .font(.caption).foregroundStyle(.secondary)
                     Spacer()
                 }
-            }.padding(small ? 12 : 13)
+            }.padding(small ? 10 : 12)
                 .frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
         }.containerBackground(background, for: .widget)
     }
     private func heroView(_ car: WidgetVehicleRecord) -> some View {
-        HStack(alignment: .top, spacing: small ? 6 : 10) {
-            VStack(alignment: .leading, spacing: small ? 3 : 5) {
+        HStack(alignment: .top, spacing: small ? 5 : 8) {
+            VStack(alignment: .leading, spacing: small ? 2 : 4) {
                 HStack(spacing: 6) {
                     Text(car.name)
                         .font(.system(size: small ? 13 : 15, weight: .semibold))
@@ -130,7 +130,7 @@ struct VehicleWidgetView: View {
                 } else {
                     HStack(alignment: .firstTextBaseline, spacing: 5) {
                         Text(car.range)
-                            .font(.system(size: small ? 28 : large ? 48 : 36, weight: .bold))
+                            .font(.system(size: small ? 26 : large ? 46 : 34, weight: .bold))
                             .monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
                             .privacySensitive()
                         VStack(alignment: .leading, spacing: 0) {
@@ -150,26 +150,29 @@ struct VehicleWidgetView: View {
                     if small {
                         lockCapsule(car)
                     } else {
-                        HStack(spacing: 6) {
+                        HStack(spacing: 5) {
                             capsule(icon: "fuelpump.fill", text: "油量 \(car.fuel)%", tint: .primary)
-                            lockCapsule(car)
+                            lockCapsule(car).layoutPriority(1)
                         }
                     }
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
             vehicleImage(car)
-                .frame(width: small ? 58 : large ? 190 : 138,
-                       height: small ? 64 : large ? 138 : 84)
+                .frame(width: small ? 48 : large ? 184 : 132,
+                       height: small ? 54 : large ? 132 : 80)
         }
     }
     private func capsule(icon: String, text: String, tint: Color, background: Color? = nil) -> some View {
-        HStack(spacing: 3) {
-            Image(systemName: icon).font(.system(size: small ? 8 : 9, weight: .semibold))
-            Text(text).font(.system(size: small ? 9.5 : 10.5, weight: .medium))
-                .lineLimit(2).minimumScaleFactor(0.7)
-                .fixedSize(horizontal: false, vertical: true)
+        // Status capsules stay on one line (e.g. 车辆已锁·已熄火):
+        // slightly smaller type, tightened tracking and single-line
+        // scaling instead of wrapping to a second line.
+        HStack(spacing: 2) {
+            Image(systemName: icon).font(.system(size: small ? 7.5 : 8.5, weight: .semibold))
+            Text(text).font(.system(size: small ? 8.8 : 10, weight: .medium))
+                .lineLimit(1).minimumScaleFactor(0.6)
+                .allowsTightening(true).truncationMode(.tail)
         }.foregroundStyle(tint)
-            .padding(.horizontal, 7).padding(.vertical, 3)
+            .padding(.horizontal, 6).padding(.vertical, 2.5)
             .background(background ?? capsuleBackground, in: Capsule())
     }
     private func lockCapsule(_ car: WidgetVehicleRecord) -> some View {
@@ -264,9 +267,9 @@ struct VehicleWidgetView: View {
     }
     private func buttonGrid(_ car: WidgetVehicleRecord, commands: [WidgetCommand], columns: Int) -> some View {
         // Eager rows give all button counts a deterministic, non-scrolling layout.
-        VStack(spacing: small ? 6 : 8) {
+        VStack(spacing: small ? 5 : 7) {
             ForEach(0..<((commands.count + columns - 1) / columns), id: \.self) { row in
-                HStack(spacing: small ? 6 : 8) {
+                HStack(spacing: small ? 5 : 7) {
                     ForEach(Array(commands.dropFirst(row * columns).prefix(columns)), id: \.rawValue) { command in
                         commandButton(command, car: car)
                     }
@@ -300,12 +303,12 @@ struct VehicleWidgetView: View {
             .accessibilityLabel(command.title)
     }
     private func buttonLabel(_ command: WidgetCommand) -> some View {
-        VStack(spacing: 4) {
+        VStack(spacing: 3) {
             Image(systemName: command.icon)
-                .font(.system(size: small ? 14 : large ? 19 : 17, weight: .medium))
+                .font(.system(size: small ? 13 : large ? 18 : 16, weight: .medium))
                 .foregroundStyle(mint)
             Text(command.title)
-                .font(.system(size: small ? 10 : 11.5, weight: .semibold))
+                .font(.system(size: small ? 9.5 : 11, weight: .semibold))
                 .lineLimit(1).minimumScaleFactor(0.8)
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
             .padding(.vertical, small ? 2 : 5).contentShape(Rectangle())

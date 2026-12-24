@@ -63,6 +63,17 @@ final class AftermarketBoxKeyService: NSObject, ObservableObject {
 
     @Published private(set) var state: State = .idle
     @Published private(set) var logLines: [String] = []
+    /// 电瓶电压（V）：盒子 0x2C 状态帧 bytes[14] / 10.0。
+    /// 2026-12-24 三次车边对照：125→12.5V、124→12.4V、150→15.0V（启动后）。
+    /// 持久化上次值与时间，蓝牙断开后界面显示上次值。
+    @Published private(set) var batteryVoltage: Double? = {
+        let v = UserDefaults.standard.double(forKey: "aftermarket.battery.voltage")
+        return v > 0 ? v : nil
+    }()
+    @Published private(set) var batteryVoltageUpdatedAt: Date? = {
+        let t = UserDefaults.standard.double(forKey: "aftermarket.battery.updatedAt")
+        return t > 0 ? Date(timeIntervalSince1970: t) : nil
+    }()
     @Published var autoReconnect: Bool = true
 
     // MARK: 感应模式（RSSI 自动开锁/上锁）
@@ -671,6 +682,7 @@ final class AftermarketBoxKeyService: NSObject, ObservableObject {
             "连接状态：\(state.label)",
             "感应模式：\(proximityEnabled ? "开" : "关")，开锁阈值 \(Int(unlockThreshold)) dBm，上锁阈值 \(Int(lockThreshold)) dBm",
             "感应锁状态：\(proximityLocked.map { $0 ? "已上锁" : "已开锁" } ?? "未知")",
+            "电瓶电压：\(batteryVoltage.map { String(format: "%.1f V", $0) } ?? "未知")\(batteryVoltageUpdatedAt.map { "（\(formatter.string(from: $0))）" } ?? "")",
             "----",
         ]
         lines.append(contentsOf: logLines)
@@ -1063,12 +1075,30 @@ extension AftermarketBoxKeyService: CBPeripheralDelegate {
         }
     }
 
+    /// 解析盒子状态帧电瓶电压：28 字节、帧头尾 0x24、命令字 0x2C，
+    /// bytes[14] 为电压×10（如 125 = 12.5V、150 = 15.0V）。
+    private func parseBatteryVoltage(_ bytes: [UInt8]) {
+        guard bytes.count == 28, bytes[0] == 0x24, bytes[1] == 0x2C, bytes[27] == 0x24 else { return }
+        let voltage = Double(bytes[14]) / 10.0
+        guard (5.0 ... 20.0).contains(voltage) else { return }
+        let changed = batteryVoltage.map { abs($0 - voltage) >= 0.05 } ?? true
+        batteryVoltage = voltage
+        batteryVoltageUpdatedAt = Date()
+        UserDefaults.standard.set(voltage, forKey: "aftermarket.battery.voltage")
+        UserDefaults.standard.set(batteryVoltageUpdatedAt!.timeIntervalSince1970,
+                                  forKey: "aftermarket.battery.updatedAt")
+        if changed {
+            log(String(format: "电瓶电压：%.1f V", voltage))
+        }
+    }
+
     private func describeResponse(_ data: Data) {
         let bytes = [UInt8](data)
         guard bytes.count >= 2, bytes[0] == 0x24 else {
             log("响应帧头异常（期望 0x24）")
             return
         }
-        log(String(format: "响应命令字：0x%02X，长度 %d 字节（状态字节含义待实测）", bytes[1], bytes.count))
+        log(String(format: "响应命令字：0x%02X，长度 %d 字节", bytes[1], bytes.count))
+        parseBatteryVoltage(bytes)
     }
 }

@@ -389,6 +389,10 @@ private struct BoxKeyStatusSheet: View {
                         Text(service.currentRSSI.map { "\(Int($0)) dBm" } ?? "未连接")
                             .monospacedDigit()
                     }
+                    LabeledContent("电瓶电压") {
+                        Text(service.batteryVoltage.map { String(format: "%.1f V", $0) } ?? "—")
+                            .monospacedDigit()
+                    }
                     GeometryReader { geo in
                         ZStack(alignment: .leading) {
                             Capsule().fill(Color.gray.opacity(0.25))
@@ -671,21 +675,50 @@ struct GarageView: View {
     }
 
 
+    private var batteryVoltageCaption: String {
+        guard let updatedAt = boxKey.batteryVoltageUpdatedAt else { return "连上盒子后显示" }
+        let formatter = DateFormatter()
+        formatter.dateFormat = Calendar.current.isDateInToday(updatedAt) ? "HH:mm" : "MM-dd HH:mm"
+        return boxKey.isConnected ? "实时 · \(formatter.string(from: updatedAt))"
+                                  : "上次 · \(formatter.string(from: updatedAt))"
+    }
+
     private func statsCard(car: Vehicle, theme: StudioTheme) -> some View {
-        let lockText = model.snapshot.isLocked == true ? "车辆已锁" : model.snapshot.isLocked == false ? "未锁车" : "未知"
+        // 第四格宽度有限，文案缩短为「已锁·已熄火」式，避免溢出统计卡
+        let lockText = model.snapshot.isLocked == true ? "已锁" : model.snapshot.isLocked == false ? "未锁" : "未知"
         let engineText = model.snapshot.isEngineRunning == true ? "发动中" : model.snapshot.isEngineRunning == false ? "已熄火" : nil
-        let statusText = engineText.map { "\(lockText)，\($0)" } ?? lockText
-        return HStack(spacing: 0) {
-            statCell(value: model.snapshot.fuelPercent, label: "油量 %", theme: theme)
-            Divider().frame(height: 36)
-            statCell(value: model.snapshot.rangeKm, label: "续航 km", theme: theme)
-            Divider().frame(height: 36)
-            statCell(value: model.snapshot.odometerKm, label: "里程 km", theme: theme)
-            Divider().frame(height: 36)
-            statusCell(value: statusText,
-                       label: "车辆状态",
-                       color: model.snapshot.isLocked == true ? Color.green : Color.orange,
-                       theme: theme)
+        let statusText = engineText.map { "\(lockText)·\($0)" } ?? lockText
+        return VStack(spacing: 10) {
+            HStack(spacing: 0) {
+                statCell(value: model.snapshot.fuelPercent, label: "油量 %", theme: theme)
+                Divider().frame(height: 36)
+                statCell(value: model.snapshot.rangeKm, label: "续航 km", theme: theme)
+                Divider().frame(height: 36)
+                statCell(value: model.snapshot.odometerKm, label: "里程 km", theme: theme)
+                Divider().frame(height: 36)
+                statusCell(value: statusText,
+                           label: "车辆状态",
+                           color: model.snapshot.isLocked == true ? Color.green : Color.orange,
+                           theme: theme)
+            }
+            Divider().padding(.horizontal, 16)
+            HStack(spacing: 6) {
+                Image(systemName: "car.batteryblock")
+                    .foregroundStyle(theme.secondaryText)
+                Text("电瓶电压")
+                    .font(.caption)
+                    .foregroundStyle(theme.secondaryText)
+                Text(boxKey.batteryVoltage.map { String(format: "%.1f V", $0) } ?? "—")
+                    .font(.subheadline.weight(.semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(theme.primaryText)
+                Spacer()
+                Text(batteryVoltageCaption)
+                    .font(.caption)
+                    .foregroundStyle(theme.secondaryText)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 16)
         }
         .padding(.vertical, 14)
         .background(theme.pillSurface, in: RoundedRectangle(cornerRadius: 22))
@@ -701,15 +734,17 @@ struct GarageView: View {
     }
 
     private func statusCell(value: String, label: String, color: Color, theme: StudioTheme) -> some View {
-        VStack(spacing: 3) {
-            HStack(spacing: 4) {
+        VStack(alignment: .center, spacing: 3) {
+            HStack(alignment: .center, spacing: 4) {
                 Circle().fill(color).frame(width: 7, height: 7)
                 Text(value)
-                    .font(.subheadline.weight(.semibold)).foregroundStyle(color)
-                    .lineLimit(1).minimumScaleFactor(0.6)
+                    .font(.system(size: 13, weight: .semibold)).foregroundStyle(color)
+                    .lineLimit(1).allowsTightening(true).minimumScaleFactor(0.5)
             }
+            .frame(maxWidth: .infinity, alignment: .center)
             Text(label).font(.caption).foregroundStyle(theme.secondaryText).lineLimit(1).minimumScaleFactor(0.8)
         }
+        .padding(.horizontal, 2)
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(label)：\(value)")
