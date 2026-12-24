@@ -74,10 +74,17 @@ public enum KeychainStore {
         try save(code, account: account)
     }
 
-    /// Queries to try, most specific first: the keychain access group both
-    /// embedded profiles grant (resolved at runtime, so re-signing with a
-    /// different certificate needs no code change), then the system default
-    /// group for items written before a group was specified.
+    /// Queries to try, safest first: no access group at all (the system
+    /// default group, which always works for this app's own items), then —
+    /// only as a fallback for items an earlier build wrote under a resolved
+    /// shared group — the group both embedded profiles grant.
+    ///
+    /// The grouped query must never go first and must never be fatal: a
+    /// re-signing tool can leave the profiles naming a keychain group the
+    /// signed entitlements do not actually grant, and naming it then fails
+    /// with errSecMissingEntitlement instead of errSecItemNotFound. That
+    /// used to abort every credential load (login session included) with
+    /// "无法访问本机钥匙串" and leave the home screen with no vehicle.
     private static func queries(account: String) -> [[String: Any]] {
         let base: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -87,54 +94,68 @@ public enum KeychainStore {
         guard let group = AppGroupResolver.sharedKeychainAccessGroup else { return [base] }
         var grouped = base
         grouped[kSecAttrAccessGroup as String] = group
-        return [grouped, base]
-    }
-
-    private static func query(account: String) -> [String: Any] {
-        queries(account: account)[0]
+        return [base, grouped]
     }
 
     private static func load<T: Decodable>(account: String, as type: T.Type) throws -> T? {
-        var q = query(account: account)
-        q[kSecReturnData as String] = true
-        q[kSecMatchLimit as String] = kSecMatchLimitOne
-        var result: CFTypeRef?
-        var status = SecItemCopyMatching(q as CFDictionary, &result)
-        if status == errSecItemNotFound, queries(account: account).count > 1 {
-            var fallback = queries(account: account)[1]
-            fallback[kSecReturnData as String] = true
-            fallback[kSecMatchLimit as String] = kSecMatchLimitOne
-            status = SecItemCopyMatching(fallback as CFDictionary, &result)
+        var sawNotFound = false
+        for var q in queries(account: account) {
+            q[kSecReturnData as String] = true
+            q[kSecMatchLimit as String] = kSecMatchLimitOne
+            var result: CFTypeRef?
+            let status = SecItemCopyMatching(q as CFDictionary, &result)
+            if status == errSecSuccess, let data = result as? Data {
+                return try JSONDecoder().decode(T.self, from: data)
+            }
+            if status == errSecItemNotFound { sawNotFound = true }
+            // Any other status (e.g. errSecMissingEntitlement from a bogus
+            // resolved group) just moves on to the next query.
         }
-        if status == errSecItemNotFound { return nil }
-        guard status == errSecSuccess, let data = result as? Data else {
-            throw CredentialStoreError.unavailable
-        }
-        return try JSONDecoder().decode(T.self, from: data)
+        // Nothing readable. If the default-group query answered "not found"
+        // the credential simply is not stored yet — report nil so the app
+        // shows the login flow instead of a keychain error.
+        if sawNotFound { return nil }
+        throw CredentialStoreError.unavailable
     }
 
     private static func save<T: Encodable>(_ value: T, account: String) throws {
         let data = try JSONEncoder().encode(value)
-        let q = query(account: account)
         let attrs: [String: Any] = [
             kSecValueData as String: data,
             kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
         ]
-        let status = SecItemUpdate(q as CFDictionary, attrs as CFDictionary)
-        if status == errSecItemNotFound {
-            let addStatus = SecItemAdd(q.merging(attrs) { _, new in new } as CFDictionary, nil)
-            guard addStatus == errSecSuccess else { throw CredentialStoreError.unavailable }
-        } else if status != errSecSuccess {
-            throw CredentialStoreError.unavailable
+        // Write under the default group first; only if that is refused try
+        // the resolved shared group.
+        for q in queries(account: account) {
+            let status = SecItemUpdate(q as CFDictionary, attrs as CFDictionary)
+            if status == errSecSuccess { return }
+            if status == errSecItemNotFound {
+                let addStatus = SecItemAdd(q.merging(attrs) { _, new in new } as CFDictionary, nil)
+                if addStatus == errSecSuccess || addStatus == errSecDuplicateItem {
+                    if addStatus == errSecDuplicateItem {
+                        // Item exists under this query after all; update it.
+                        if SecItemUpdate(q as CFDictionary, attrs as CFDictionary) == errSecSuccess {
+                            return
+                        }
+                        continue
+                    }
+                    return
+                }
+            }
         }
+        throw CredentialStoreError.unavailable
     }
 
     private static func clear(account: String) throws {
+        var clearedOrAbsent = false
         for q in queries(account: account) {
             let status = SecItemDelete(q as CFDictionary)
-            guard status == errSecSuccess || status == errSecItemNotFound else {
-                throw CredentialStoreError.unavailable
+            if status == errSecSuccess || status == errSecItemNotFound {
+                clearedOrAbsent = true
             }
+            // A bogus resolved group failing here must not block logout when
+            // the default-group item was already handled.
         }
+        guard clearedOrAbsent else { throw CredentialStoreError.unavailable }
     }
 }

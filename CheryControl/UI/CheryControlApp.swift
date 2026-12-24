@@ -9,9 +9,9 @@ import UIKit
     @AppStorage("chery.colorScheme") private var colorSchemeMode = "system"
 
     init() {
-        #if !WIDGETS_DISABLED
-        WidgetFeedback.shared.configure()
-        #endif
+        // 通知委托统一由车况提醒层担任（前台静默/点击路由），
+        // 小组件结果通知的投递不受影响。
+        VehicleAlertNotifier.shared.configure()
         // 崩殂取证从启动第一秒就挂上。
         //
         // 以前是在「加载并初始化 SDK」里面才挂，结果崩溃发生在更早的路径上时

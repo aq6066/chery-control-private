@@ -149,6 +149,9 @@ final class AppModel: ObservableObject {
             WidgetBridge.snapshot(state, car: car)
             #endif
             if selected?.vin == car.vin { snapshot = state }
+            VehicleAlertNotifier.shared.sync(vin: car.vin, vehicleName: car.name, snapshot: state,
+                                             batteryVoltage: selected?.vin == car.vin ? AftermarketBoxKeyService.shared.batteryVoltage : nil,
+                                             batteryVoltageUpdatedAt: selected?.vin == car.vin ? AftermarketBoxKeyService.shared.batteryVoltageUpdatedAt : nil)
             DiagnosticLog.shared.record("shortcut.state", ["vin": car.vin])
             return (car, state)
         }
@@ -764,6 +767,7 @@ final class AppModel: ObservableObject {
                 if !isDemo { try await service?.logout() }
                 isDemo = false; loggedIn = false; vehicles = []; selected = nil
                 snapshot = .empty; banner = .idle; clearHomeCache()
+                VehicleAlertNotifier.shared.clearAll()
                 // Pending commands remain securely stored and reappear after a real login.
             } catch { if !(await handleSessionExpiry(error)) { alertMessage = ErrorFormatter.message(for: error) } }
         }
@@ -776,6 +780,7 @@ final class AppModel: ObservableObject {
         automaticRefreshRequested = false
         DiagnosticLog.shared.record("session.expired", ["credentials_cleared": expired.credentialsCleared])
         loggedIn = false; isDemo = false; clearHomeCache()
+        VehicleAlertNotifier.shared.clearAll()
         vehiclePermissions = [:]
         vehicles = []; selected = nil; snapshot = .empty
         temperatures = [:]; durations = [:]; activeAction = nil
@@ -851,7 +856,12 @@ final class AppModel: ObservableObject {
             async let permissions: Void = refreshPermissions(for: car)
             let result = try await service.state(vin: car.vin)
             await permissions
-            if selected?.vin == car.vin { snapshot = result; saveHomeCache(car: car, snapshot: result) }
+            if selected?.vin == car.vin {
+                snapshot = result; saveHomeCache(car: car, snapshot: result)
+                VehicleAlertNotifier.shared.sync(vin: car.vin, vehicleName: car.name, snapshot: result,
+                                                 batteryVoltage: AftermarketBoxKeyService.shared.batteryVoltage,
+                                                 batteryVoltageUpdatedAt: AftermarketBoxKeyService.shared.batteryVoltageUpdatedAt)
+            }
         } catch { if !(await handleSessionExpiry(error)) { alertMessage = ErrorFormatter.message(for: error) } }
     }
     private func rememberClimate(temperature: Int, minutes: Int, vin: String) {

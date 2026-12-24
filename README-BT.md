@@ -72,7 +72,7 @@
 - 新 App 图标（本地未上传）：简约轿车+绿色蓝牙钥匙，浅色白底黑车（AppIcon.png）、深色黑底白车（AppIcon-Dark.png，Contents.json luminosity=dark 外观，iOS 18+ 深色模式自动切换；深色源图圆角外白边已补为背景黑），均为 1024×1024 RGB 无透明。手表图标未动。
 - App 显示名（本地未上传）：改为「瑞行车控」（主 App/手表/手表复杂功能 INFOPLIST_KEY_CFBundleDisplayName 共 6 处 Debug/Release，小组件 Config/WidgetInfo.plist 为「瑞行车控组件」；App 内/小组件/手表用户可见旧名一并统一）。包名不变（app.serval4238.taurus3258 及 .widgets/.watch/.watch.complications），覆盖安装保留数据。
 
-- 动态 App Group（v2.0）：主 App 与小组件运行时读各自 embedded.mobileprovision，取 com.apple.security.application-groups 交集并验证容器可用，无描述文件时回退默认 group.cn.local.CheryControl.w；钥匙串 access group 同样取交集（读不到回退系统默认组，旧条目无组兜底）。Bundle ID 恢复通用 cn.local.CheryControl.w（.widgets/.watch/.watch.complications），不再绑定某一证书固定标识，换证书只要签名工具给两端共同 App Group 即可；装上是新 App，需重新登录、感应重设、桌面组件删掉重加。
+- 动态 App Group（v2.0）：主 App 与小组件运行时读各自 embedded.mobileprovision，取 com.apple.security.application-groups 交集并验证容器可用，无描述文件时回退默认 group.cn.local.CheryControl.w；钥匙串凭据走系统默认组优先、解析出的共享组只作旧条目兜底且失败不报错（带错误 access group 查询会 errSecMissingEntitlement，曾致登录凭据读不出、暂无绑定车辆）。Bundle ID 恢复通用 cn.local.CheryControl.w（.widgets/.watch/.watch.complications），不再绑定某一证书固定标识，换证书只要签名工具给两端共同 App Group 即可；装上是新 App，需重新登录、感应重设、桌面组件删掉重加。
 ## 启动顿卡优化（本地，未上传）
 - 根因：快照无缓存先显示「—」等云端串行返回；自定义车图在主线程同步读文件+全尺寸解码（无抠图缓存时还同步跑 Vision 去背景）；loggedIn/vehicles/snapshot 每次 didSet 都同步发布小组件（含车图 PNG 编码+时间线刷新）。
 - HomeStateCache 接入：启动先显示上次快照（含锁/发动机/胎压/门窗，标注缓存），刷新成功后后台落盘；同车刷新不再清空快照；登出/会话过期清缓存。
@@ -83,3 +83,5 @@
 - 感应开锁提速（本地未上传，2026-12-23 用户实测走近开锁慢、走远上锁正常）：RSSI 采样 1 秒→0.5 秒，开锁判定改最近 3 点平均（跨度 1 秒）+ 连续 3 次命中（首末跨度 1 秒）；上锁当时等比换算为 9 点平均（跨度 4 秒）+ 连续 5 次命中（首末跨度 2 秒），后因绕车误上锁改连续 11 次（见感应模式一节）。防误开保留连续命中/滞回/已开锁不重发/同方向 30 秒冷却。代价：readRSSI 频率翻倍，后台唤醒略增。待车边实测走近罚站是否缩短、临界距离是否误开。
 - 版本与更新记录（本地未上传）：「我的 → 偏好与工具」新增「版本与更新记录」入口（副标题显示当前版本），页面顶部显示当前版本与 build（读 Bundle 的 CFBundleShortVersionString/CFBundleVersion，不写死），下方按下一版（未发布：首页/小组件发动机状态、感应开锁提速）→ v1.3 → v1.2 → v1.1 → v1.0 列历史更新记录，与当前版本一致的条目标「当前」。新增文件 CheryControl/UI/VersionHistoryView.swift，文件系统同步组自动纳入 target。以后发版需手工在该文件 entries 顶部补新版条目、把「下一版」改成正式版本号。
 - 电瓶电压（本地未上传，2026-12-24 三次车边对照定字节）：盒子 TX 0x2C 状态帧 28 字节，bytes[14]/10.0 为电压 V（125→12.5、124→12.4、启动后 150→15.0，与掌车帝官方显示一致）。服务保存实时电压+更新时间并持久化上次值；首页统计卡第二行、蓝牙钥匙页连接状态区、首页蓝牙状态弹窗均显示，蓝牙断开显示「上次 · 时间」，从未连上显示「连上盒子后显示」。电压变化时感应日志记一条，日志导出带电压与时间。待装测：连上后与官方对照、启动前后变化、断开后上次值。
+
+- 车况提醒通知（本地未上传，借鉴哈基瑞通知逻辑自行实现）：每次车况刷新成功（首页刷新/快捷指令查车况）后统一算提醒集——未锁、发动机未熄火、车窗/车门/尾箱未关（逐扇部位）、胎压低（warning 标记或 <2.0 bar）、电瓶电压低（盒子电压 <12.0 V 且读数 30 分钟内、发动机未发动）。已通知集合按 VIN+类型持久化去重，同一问题持续存在不重复通知；数据确认恢复后移除并撤掉/无声更新通知中心合并通知（identifier vehicle-alert-<VIN>），数据未知不误判恢复。通知权限只请求一次；前台收到只进通知列表不弹横幅；点击路由到爱车 Tab 首页状态分段；登出/会话过期撤全部并清去重。与感应关锁未确认、离车守护并存。判定在 Core/VehicleAlerts.swift（有 Tests/VehicleAlertsTests.swift），投递在 UI/VehicleAlertNotifier.swift。注意：通知靠 App 刷新触发，App 被杀/长时间不打开不会及时提醒。

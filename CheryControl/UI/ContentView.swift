@@ -146,23 +146,30 @@ private struct PreparedHomeQuickAction {
 
 struct MainTabView: View {
     @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject private var alertRouter = VehicleAlertRouter.shared
+    @State private var selectedTab = 0
 
     var body: some View {
         let theme = StudioTheme(scheme: colorScheme)
-        TabView {
+        TabView(selection: $selectedTab) {
             GarageView()
                 .tabItem { Label("爱车", systemImage: "car.fill") }
+                .tag(0)
 
             VehicleTabView()
                 .tabItem { Label("车辆", systemImage: "square.grid.2x2") }
+                .tag(1)
 
             NavigationStack { AftermarketBoxKeyView() }
                 .tabItem { Label("蓝牙钥匙", systemImage: "key.fill") }
+                .tag(2)
 
             ProfileTabView()
                 .tabItem { Label("我的", systemImage: "person.crop.circle") }
+                .tag(3)
         }
         .tint(theme.accent)
+        .onChange(of: alertRouter.statusRequestCount) { _, _ in selectedTab = 0 }
     }
 }
 
@@ -438,6 +445,7 @@ struct GarageView: View {
     @ObservedObject private var macroStore = VehicleMacroStore.shared
     @ObservedObject private var homeTopLayout = HomeTopLayoutStore.shared
     @ObservedObject private var boxKey = AftermarketBoxKeyService.shared
+    @ObservedObject private var alertRouter = VehicleAlertRouter.shared
     @State private var showBoxNotConnected = false
     @State private var showBoxStatus = false
     @State private var pendingConfirm: VehicleAction?
@@ -449,6 +457,7 @@ struct GarageView: View {
     @State private var closureOperation: String?
     @State private var showLocation = false
     @State private var homeSegment = 0
+    @State private var lastHandledAlertRequest = 0
     #if BLUETOOTH_KEYS_ENABLED
     @State private var showBluetoothKey = false
     #endif
@@ -565,7 +574,18 @@ struct GarageView: View {
         } message: {
             Text("当前状态：\(boxKey.state.label)。连上盒子后再点蓝牙开锁/关锁。")
         }
-        .onAppear { model.requestAutomaticRefresh() }
+        .onAppear {
+            model.requestAutomaticRefresh()
+            // 冷启动点通知进来时 onChange 可能已错过，按计数补处理一次。
+            if alertRouter.statusRequestCount != lastHandledAlertRequest {
+                lastHandledAlertRequest = alertRouter.statusRequestCount
+                homeSegment = 2
+            }
+        }
+        .onChange(of: alertRouter.statusRequestCount) { _, count in
+            lastHandledAlertRequest = count
+            homeSegment = 2
+        }
         .confirmationDialog(closureOperation == "tailgate" ? "尾门控制" : "天窗控制", isPresented: Binding(get: { closureOperation != nil }, set: { if !$0 { closureOperation = nil } }), titleVisibility: .visible) {
             if closureOperation == "tailgate", let car = model.selected {
                 if model.permissions(for: car).allows("basic:tailgateOpen", vehicle: car) {
