@@ -95,7 +95,7 @@ struct AftermarketBoxKeyView: View {
                     Text("后台使用：感应开关保持开启，首次在前台连上一次（记住盒子后后台直连等待）；不要上滑杀掉 App，杀掉后感应必停（iOS 限制）；锁屏/切后台可正常感应。")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
-                    Text("校准：站在想开锁的距离看当前信号，开锁阈值设为该值附近；走远到想上锁的距离同理。开锁阈值必须强于（大于）上锁阈值。默认 -65 / -85 dBm 待实测。")
+                    Text("校准：站在想开锁的距离看当前信号，开锁阈值设为该值附近；走远到想上锁的距离同理。上锁阈值至少比开锁低 8 dB，拖动时自动修正；判定用中值平滑加连续确认，边缘信号来回抖不频繁开关锁，拿东西快速离车也能上锁。默认 -65 / -85 dBm 待实测。")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                     Divider()

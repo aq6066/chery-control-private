@@ -8,23 +8,33 @@ struct VehicleWidgetEntry: TimelineEntry {
     let vehicle: WidgetVehicleRecord?
     var standalone = false
     var buttons: [WidgetCommand] = [.bluetoothUnlock, .bluetoothLock, .lock, .windowClose, .airOn, .findCar]
-    var buttonLayout = ""
     var sticker: WidgetSticker = .none
     var stickerCode = ""
 }
-struct VehicleWidgetProvider: AppIntentTimelineProvider {
+// StaticConfiguration + plain TimelineProvider: no configuration intent
+// for WidgetKit to resolve, so the widget renders under signing profiles
+// whose identifier does not match the bundle ID (LCSign). Vehicle,
+// buttons and sticker come from WidgetDisplaySettings in the shared
+// cache, edited in the app; buttons stay interactive via Button(intent:).
+struct VehicleWidgetProvider: TimelineProvider {
     func placeholder(in context: Context) -> VehicleWidgetEntry {
         VehicleWidgetEntry(date: .now, cache: WidgetCache(), vehicle: nil)
     }
-    func snapshot(for configuration: ConfigureVehicleWidget, in context: Context) async -> VehicleWidgetEntry { entry(configuration) }
-    func timeline(for configuration: ConfigureVehicleWidget, in context: Context) async -> Timeline<VehicleWidgetEntry> {
-        Timeline(entries: [entry(configuration)], policy: .after(Date().addingTimeInterval(900)))
+    func getSnapshot(in context: Context, completion: @escaping (VehicleWidgetEntry) -> Void) {
+        completion(entry())
     }
-    private func entry(_ configuration: ConfigureVehicleWidget) -> VehicleWidgetEntry {
+    func getTimeline(in context: Context, completion: @escaping (Timeline<VehicleWidgetEntry>) -> Void) {
+        completion(Timeline(entries: [entry()], policy: .after(Date().addingTimeInterval(900))))
+    }
+    private func entry() -> VehicleWidgetEntry {
         let cache = WidgetStore().load()
-        // No implicit first-vehicle fallback. Each widget is bound to its configured VIN.
-        let vehicle = cache.vehicle(id: configuration.vehicle?.id)
-        return VehicleWidgetEntry(date: .now, cache: cache, vehicle: vehicle, buttons: configuration.buttons, buttonLayout: configuration.buttonLayout, sticker: configuration.sticker, stickerCode: configuration.stickerCode)
+        let settings = cache.displaySettings
+        return VehicleWidgetEntry(
+            date: .now, cache: cache, vehicle: cache.sharedVehicle(),
+            buttons: WidgetCommand.list(from: settings.buttons)
+                ?? WidgetCommand.list(from: WidgetDisplaySettings.defaultButtons) ?? [],
+            sticker: WidgetSticker(rawValue: settings.sticker ?? "") ?? .none,
+            stickerCode: settings.stickerCode ?? "")
     }
 }
 struct VehicleWidgetView: View {
@@ -54,9 +64,8 @@ struct VehicleWidgetView: View {
     private var small: Bool { family == .systemSmall }
     private var large: Bool { family == .systemLarge }
     private var selected: [WidgetCommand] {
-        let commands = WidgetLayoutPolicy.commands(selection: entry.buttons.map(\.rawValue), code: entry.buttonLayout, allowed: Set(WidgetCommand.allCases.map(\.rawValue))).compactMap(WidgetCommand.init(rawValue:))
-        // 蓝牙按钮只给共享车况组件；独立控制即使布局码里写了也不显示。
-        return entry.standalone ? commands.filter { $0 != .bluetoothUnlock && $0 != .bluetoothLock } : commands
+        // 蓝牙按钮只给共享车况组件；独立控制即使设置里选了也不显示。
+        entry.standalone ? entry.buttons.filter { $0 != .bluetoothUnlock && $0 != .bluetoothLock } : entry.buttons
     }
     private var shown: [WidgetCommand] { Array(selected.prefix(WidgetLayoutPolicy.capacity(small: small, large: large))) }
     private var hasSticker: Bool { entry.sticker != .none }
@@ -66,7 +75,7 @@ struct VehicleWidgetView: View {
                 if let car = entry.vehicle {
                     heroView(car)
                     if shown.isEmpty {
-                        Text("长按组件 → 编辑小组件，自选按钮和顺序")
+                        Text("在 App「我的 → 桌面小组件」里自选按钮和顺序")
                             .font(.caption2).foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else {
@@ -94,13 +103,13 @@ struct VehicleWidgetView: View {
                             .font(.system(size: 9)).foregroundStyle(.secondary).lineLimit(1)
                     }
                     if entry.sticker == .custom && WidgetStickerCode.imageData(entry.stickerCode) == nil {
-                        Text("贴纸码无效，请在 App 中重新导入 PNG")
+                        Text("贴纸无效，请在 App「桌面小组件」中重新导入 PNG")
                             .font(.system(size: 9)).foregroundStyle(.orange).lineLimit(1)
                     }
                 } else {
                     Label("瑞行车控", systemImage: "car.side.fill").font(.headline).foregroundStyle(mint)
                     Spacer()
-                    Text(entry.standalone ? "长按组件 → 编辑小组件，填写完整的 17 位 VIN" : entry.cache.loggedIn ? "长按组件 → 编辑小组件，选择车辆" : entry.cache.message)
+                    Text(entry.standalone ? "在 App「我的 → 桌面小组件」填写独立控制的 VIN，或先登录同步当前车辆" : entry.cache.loggedIn ? "在 App 里刷新车辆列表，组件默认显示当前车辆" : entry.cache.message)
                         .font(.caption).foregroundStyle(.secondary)
                     Spacer()
                 }
@@ -329,33 +338,54 @@ struct VehicleWidgetView: View {
 
 struct CheryVehicleWidget: Widget {
     var body: some WidgetConfiguration {
-        AppIntentConfiguration(kind: WidgetStore.kind, intent: ConfigureVehicleWidget.self, provider: VehicleWidgetProvider()) { entry in
+        StaticConfiguration(kind: WidgetStore.kind, provider: VehicleWidgetProvider()) { entry in
             VehicleWidgetView(entry: entry)
-        }.configurationDisplayName("瑞行车控 · 共享车况").description("直接在桌面控制爱车、刷新车况并查询回执；蓝牙开锁/关锁经后装盒子执行，需在车辆蓝牙范围内。需登录和解锁设备。")
+        }.configurationDisplayName("瑞行车控 · 共享车况").description("直接在桌面控制爱车、刷新车况并查询回执；蓝牙开锁/关锁经后装盒子执行，需在车辆蓝牙范围内。车辆与按钮在 App「我的 → 桌面小组件」设置，默认当前车辆。需登录和解锁设备。")
             .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
             .contentMarginsDisabled()
     }
 }
 
-struct StandaloneVehicleWidgetProvider: AppIntentTimelineProvider {
+struct StandaloneVehicleWidgetProvider: TimelineProvider {
     func placeholder(in context: Context) -> VehicleWidgetEntry {
         VehicleWidgetEntry(date: .now, cache: WidgetCache(), vehicle: nil, standalone: true)
     }
-    func snapshot(for configuration: ConfigureStandaloneWidget, in context: Context) async -> VehicleWidgetEntry { entry(configuration) }
-    func timeline(for configuration: ConfigureStandaloneWidget, in context: Context) async -> Timeline<VehicleWidgetEntry> {
-        Timeline(entries: [entry(configuration)], policy: .never)
+    func getSnapshot(in context: Context, completion: @escaping (VehicleWidgetEntry) -> Void) {
+        completion(entry())
     }
-    private func entry(_ configuration: ConfigureStandaloneWidget) -> VehicleWidgetEntry {
-        VehicleWidgetEntry(date: .now, cache: WidgetCache(),
-            vehicle: StandaloneWidgetConfiguration.vehicle(vin: configuration.vin, name: configuration.name, provider: configuration.service.rawValue), standalone: true, buttons: configuration.buttons.filter { $0 != .bluetoothUnlock && $0 != .bluetoothLock }, buttonLayout: configuration.buttonLayout, sticker: configuration.sticker, stickerCode: configuration.stickerCode)
+    func getTimeline(in context: Context, completion: @escaping (Timeline<VehicleWidgetEntry>) -> Void) {
+        completion(Timeline(entries: [entry()], policy: .after(Date().addingTimeInterval(900))))
+    }
+    private func entry() -> VehicleWidgetEntry {
+        // Static widgets cannot take a long-press VIN, so the standalone
+        // target is read from the app-written settings in the shared
+        // cache; with no VIN filled in it falls back to the current
+        // vehicle (identity only, no cached state shown).
+        let cache = WidgetStore().load()
+        let settings = cache.displaySettings
+        let vehicle = StandaloneWidgetConfiguration.vehicle(
+                vin: settings.standaloneVIN ?? "",
+                name: settings.standaloneName ?? "",
+                provider: settings.standaloneService ?? "chery")
+            ?? cache.sharedVehicle().map {
+                WidgetVehicleRecord(id: $0.id, name: $0.name, platform: $0.platform,
+                                    reportTime: "未共享车况", message: "独立控制 · VIN 尾号 \($0.shortVIN)")
+            }
+        return VehicleWidgetEntry(
+            date: .now, cache: cache, vehicle: vehicle, standalone: true,
+            buttons: (WidgetCommand.list(from: settings.standaloneButtons)
+                ?? WidgetCommand.list(from: WidgetDisplaySettings.defaultStandaloneButtons) ?? [])
+                .filter { $0 != .bluetoothUnlock && $0 != .bluetoothLock },
+            sticker: WidgetSticker(rawValue: settings.standaloneSticker ?? "") ?? .none,
+            stickerCode: settings.standaloneStickerCode ?? "")
     }
 }
 struct CheryStandaloneVehicleWidget: Widget {
     var body: some WidgetConfiguration {
-        AppIntentConfiguration(kind: "CheryStandaloneVehicleWidget", intent: ConfigureStandaloneWidget.self, provider: StandaloneVehicleWidgetProvider()) { entry in
+        StaticConfiguration(kind: WidgetStore.standaloneKind, provider: StandaloneVehicleWidgetProvider()) { entry in
             VehicleWidgetView(entry: entry)
         }.configurationDisplayName("瑞行车控 · 独立控制")
-            .description("无需应用组共享权限。填写完整 VIN，直接点组件控制车辆；不显示缓存车况。需保持 App 登录，操作可能要求设备验证。")
+            .description("不显示缓存车况，直接点组件控制车辆。VIN、名称与按钮在 App「我的 → 桌面小组件」设置，不填 VIN 时用当前车辆。需保持 App 登录，操作可能要求设备验证。")
             .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
             .contentMarginsDisabled()
     }

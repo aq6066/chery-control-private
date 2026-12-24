@@ -1,34 +1,14 @@
 #if !WIDGETS_DISABLED
 import AppIntents
 
-struct WidgetVehicleEntity: AppEntity {
-    static var typeDisplayRepresentation: TypeDisplayRepresentation = "组件车辆"
-    static var defaultQuery = WidgetVehicleQuery()
-    let id: String
-    let name: String
-    var displayRepresentation: DisplayRepresentation { DisplayRepresentation(title: "\(name)", subtitle: "VIN 尾号 \(String(id.suffix(4)))") }
-}
-struct WidgetVehicleQuery: EntityStringQuery {
-    func suggestedEntities() async throws -> [WidgetVehicleEntity] {
-        return try WidgetStore().selectionVehicles().map { WidgetVehicleEntity(id: $0.id, name: $0.name) }
-    }
-    func entities(for identifiers: [String]) async throws -> [WidgetVehicleEntity] {
-        try await suggestedEntities().filter { identifiers.contains($0.id) }
-    }
-    func entities(matching string: String) async throws -> [WidgetVehicleEntity] {
-        try await suggestedEntities().filter { $0.name.localizedCaseInsensitiveContains(string) || $0.id.suffix(4) == string }
-    }
-}
-struct ConfigureVehicleWidget: WidgetConfigurationIntent {
-    static var title: LocalizedStringResource = "选择组件车辆"
-    static var description = IntentDescription("先在 App 登录并刷新车辆列表，再选择组件控制的车辆。")
-    @Parameter(title: "车辆") var vehicle: WidgetVehicleEntity?
-    @Parameter(title: "显示按钮", default: [.bluetoothUnlock, .bluetoothLock, .lock, .windowClose, .airOn, .findCar]) var buttons: [WidgetCommand]
-    @Parameter(title: "按钮布局码（可选，覆盖按钮选择）", default: "") var buttonLayout: String
-    @Parameter(title: "车辆贴纸", default: .none) var sticker: WidgetSticker
-    @Parameter(title: "自定义 PNG 贴纸码", default: "") var stickerCode: String
-
-}
+// No WidgetConfigurationIntent here on purpose: both widgets use
+// StaticConfiguration (see CheryVehicleWidget.swift). Under LCSign's
+// fixed-identifier profile the configuration intent never resolved and
+// the widgets stayed on the system placeholder skeleton. Vehicle,
+// buttons and sticker are chosen in the app instead and shared through
+// WidgetDisplaySettings in the App Group cache. WidgetCommand stays an
+// AppEnum because the interactive Button(intent:) actions take it as a
+// parameter.
 
 enum WidgetCommand: String, AppEnum, CaseIterable {
     case refresh, receipt
@@ -60,31 +40,30 @@ enum WidgetCommand: String, AppEnum, CaseIterable {
         case .bluetoothUnlock: return "lock.open.fill"; case .bluetoothLock: return "lock.fill"
         }
     }
+    /// Parse a stored raw-value list, dropping unknown/duplicate entries.
+    static func list(from rawValues: [String]?) -> [WidgetCommand]? {
+        guard let rawValues else { return nil }
+        var seen = Set<String>()
+        return rawValues.compactMap { raw in
+            guard seen.insert(raw).inserted else { return nil }
+            return WidgetCommand(rawValue: raw)
+        }
+    }
 }
 
-enum WidgetService: String, AppEnum {
+enum WidgetService: String, CaseIterable {
     case chery, zhiyun
-    static var typeDisplayRepresentation: TypeDisplayRepresentation = "车辆服务"
-    static var caseDisplayRepresentations: [Self: DisplayRepresentation] = [.chery: "奇瑞汽车", .zhiyun: "智云互联"]
-}
-struct ConfigureStandaloneWidget: WidgetConfigurationIntent {
-    static var title: LocalizedStringResource = "配置独立车控组件"
-    static var description = IntentDescription("不依赖 App Group。在 App 账号页复制完整 VIN，粘贴到这里。执行时会校验车辆是否属于当前登录账号。")
-    @Parameter(title: "车辆服务", default: .chery) var service: WidgetService
-    @Parameter(title: "完整 VIN（17 位）", default: "") var vin: String
-    @Parameter(title: "显示名称", default: "我的奇瑞") var name: String
-    @Parameter(title: "显示按钮", default: [.lock, .windowClose, .airOn, .findCar]) var buttons: [WidgetCommand]
-    @Parameter(title: "按钮布局码（可选，覆盖按钮选择）", default: "") var buttonLayout: String
-    @Parameter(title: "车辆贴纸", default: .none) var sticker: WidgetSticker
-    @Parameter(title: "自定义 PNG 贴纸码", default: "") var stickerCode: String
-
+    var title: String { self == .chery ? "奇瑞汽车" : "智云互联" }
 }
 
-enum WidgetSticker: String, AppEnum {
+enum WidgetSticker: String, CaseIterable {
     case none, car, suv, custom
-    static var typeDisplayRepresentation: TypeDisplayRepresentation = "车辆贴纸"
-    static var caseDisplayRepresentations: [Self: DisplayRepresentation] = [
-        .none: "不显示", .car: "轿车", .suv: "SUV", .custom: "自定义 PNG"]
+    var title: String {
+        switch self {
+        case .none: return "不显示"; case .car: return "轿车"
+        case .suv: return "SUV"; case .custom: return "自定义 PNG"
+        }
+    }
 }
 
 #endif

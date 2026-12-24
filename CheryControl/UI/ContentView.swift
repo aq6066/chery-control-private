@@ -414,8 +414,8 @@ private struct BoxKeyStatusSheet: View {
                 Section("感应模式") {
                     LabeledContent("走近开锁 / 走远上锁", value: service.proximityEnabled ? "已开启" : "已关闭")
                     if service.proximityEnabled {
-                        LabeledContent("开锁阈值", value: "\(Int(service.unlockThreshold)) dBm")
-                        LabeledContent("上锁阈值", value: "\(Int(service.lockThreshold)) dBm")
+                        LabeledContent("开锁阈值", value: "\(Int(service.effectiveUnlockThreshold)) dBm")
+                        LabeledContent("上锁阈值", value: "\(Int(service.effectiveLockThreshold)) dBm")
                     }
                 }
                 Section {

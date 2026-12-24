@@ -21,19 +21,56 @@ struct WidgetVehicleRecord: Codable, Identifiable, Equatable, Sendable {
     var message = ""
     var shortVIN: String { String(id.suffix(4)) }
 }
+/// Widget display settings, edited in the app (我的 → 桌面小组件) and read
+/// by the static widgets from the shared cache. StaticConfiguration has no
+/// long-press configuration intent, which is what broke under LCSign's
+/// fixed-identifier profile (AppIntentConfiguration never delivered a
+/// timeline); interactive buttons still work via Button(intent:).
+/// All fields optional so caches written before settings existed decode.
+/// Raw strings only: this file also builds in the macOS test target where
+/// the AppEnum types (WidgetCommand/WidgetSticker) are excluded.
+struct WidgetDisplaySettings: Codable, Equatable, Sendable {
+    /// nil = follow the app's currently selected vehicle.
+    var vehicleID: String?
+    /// nil = default button set; empty = no buttons.
+    var buttons: [String]?
+    var sticker: String?
+    var stickerCode: String?
+    var standaloneVIN: String?
+    var standaloneName: String?
+    var standaloneService: String?
+    var standaloneButtons: [String]?
+    var standaloneSticker: String?
+    var standaloneStickerCode: String?
+    static let defaultButtons = ["bluetoothUnlock", "bluetoothLock", "lock", "windowClose", "airOn", "findCar"]
+    static let defaultStandaloneButtons = ["lock", "windowClose", "airOn", "findCar"]
+}
 struct WidgetCache: Codable, Equatable, Sendable {
     var vehicles: [WidgetVehicleRecord] = []
     var loggedIn = false
     var message = "请先打开 App 登录"
+    /// App's currently selected vehicle; the shared widget follows it
+    /// unless settings.vehicleID pins another vehicle.
+    var currentVehicleID: String?
+    var settings: WidgetDisplaySettings?
+    var displaySettings: WidgetDisplaySettings { settings ?? WidgetDisplaySettings() }
     func vehicle(id: String?) -> WidgetVehicleRecord? {
         guard loggedIn, let id else { return nil }
         return vehicles.first { $0.id == id }
+    }
+    /// Shared-widget vehicle: pinned choice, else current, else first.
+    func sharedVehicle() -> WidgetVehicleRecord? {
+        guard loggedIn else { return nil }
+        if let pinned = vehicle(id: displaySettings.vehicleID) { return pinned }
+        if let current = vehicle(id: currentVehicleID) { return current }
+        return vehicles.first
     }
 }
 
 /// No credentials are stored here. Atomic snapshots are shared via App Group.
 struct WidgetStore: Sendable {
     static let kind = "CheryVehicleWidget"
+    static let standaloneKind = "CheryStandaloneVehicleWidget"
     let directory: URL?
     init(directory: URL? = nil) {
         #if os(iOS)

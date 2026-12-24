@@ -28,6 +28,7 @@ struct WidgetControlIntent: AppIntent {
             store.setMessage(feedback, vehicleID: vehicleID)
             await WidgetFeedback.shared.send(title: command.title, message: feedback, vin: vehicleID)
             WidgetCenter.shared.reloadTimelines(ofKind: WidgetStore.kind)
+            WidgetCenter.shared.reloadTimelines(ofKind: WidgetStore.standaloneKind)
             return .result(dialog: IntentDialog(stringLiteral: feedback))
         }
         guard let action = VehicleAction(rawValue: command.rawValue) else { throw WidgetExecutionError() }
@@ -57,9 +58,11 @@ struct WidgetControlIntent: AppIntent {
             store.setMessage(detail, vehicleID: vehicleID)
             await WidgetFeedback.shared.send(title: command.title + "提示", message: detail, vin: vehicleID)
             WidgetCenter.shared.reloadTimelines(ofKind: WidgetStore.kind)
+            WidgetCenter.shared.reloadTimelines(ofKind: WidgetStore.standaloneKind)
             throw error
         }
         WidgetCenter.shared.reloadTimelines(ofKind: WidgetStore.kind)
+            WidgetCenter.shared.reloadTimelines(ofKind: WidgetStore.standaloneKind)
         #endif
         return .result(dialog: IntentDialog(stringLiteral: feedback))
     }
@@ -87,9 +90,11 @@ struct WidgetRefreshIntent: AppIntent {
             WidgetStore().setMessage(detail, vehicleID: vehicleID)
             await WidgetFeedback.shared.send(title: "组件查询提示", message: detail, vin: vehicleID)
             WidgetCenter.shared.reloadTimelines(ofKind: WidgetStore.kind)
+            WidgetCenter.shared.reloadTimelines(ofKind: WidgetStore.standaloneKind)
             throw error
         }
         WidgetCenter.shared.reloadTimelines(ofKind: WidgetStore.kind)
+            WidgetCenter.shared.reloadTimelines(ofKind: WidgetStore.standaloneKind)
         #endif
         return .result(dialog: IntentDialog(stringLiteral: feedback))
     }
@@ -117,9 +122,11 @@ struct WidgetReceiptIntent: AppIntent {
             WidgetStore().setMessage(detail, vehicleID: vehicleID)
             await WidgetFeedback.shared.send(title: "组件查询提示", message: detail, vin: vehicleID)
             WidgetCenter.shared.reloadTimelines(ofKind: WidgetStore.kind)
+            WidgetCenter.shared.reloadTimelines(ofKind: WidgetStore.standaloneKind)
             throw error
         }
         WidgetCenter.shared.reloadTimelines(ofKind: WidgetStore.kind)
+            WidgetCenter.shared.reloadTimelines(ofKind: WidgetStore.standaloneKind)
         #endif
         return .result(dialog: IntentDialog(stringLiteral: feedback))
     }

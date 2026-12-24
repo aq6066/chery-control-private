@@ -8,9 +8,16 @@ import WidgetKit
     private static var lastImageSyncVINs: Set<String> = []
     static func publish(vehicles: [Vehicle], selected: Vehicle?, snapshot: VehicleSnapshot, loggedIn: Bool) {
         WidgetStore().update { cache in
-            guard loggedIn else { cache = WidgetCache(); return }
+            // Keep display settings (incl. standalone VIN) across logout;
+            // only vehicle state and login flag are cleared.
+            guard loggedIn else {
+                cache.vehicles = []; cache.loggedIn = false
+                cache.currentVehicleID = nil; cache.message = "请先打开 App 登录"
+                return
+            }
             let previous = Dictionary(uniqueKeysWithValues: cache.vehicles.map { ($0.id, $0) })
-            cache.loggedIn = true; cache.message = "请编辑小组件选择车辆"
+            cache.loggedIn = true; cache.message = "请在 App 里刷新车辆列表"
+            cache.currentVehicleID = selected?.controlID
             cache.vehicles = vehicles.filter(\.supportsRemoteControl).map { car in
                 var record = previous[car.controlID] ?? WidgetVehicleRecord(id: car.controlID, name: car.name, platform: car.platform)
                 record.name = car.name; record.platform = car.platform
@@ -42,6 +49,7 @@ import WidgetKit
             }
         }
         WidgetCenter.shared.reloadTimelines(ofKind: WidgetStore.kind)
+        WidgetCenter.shared.reloadTimelines(ofKind: WidgetStore.standaloneKind)
     }
     private static func widgetPNG(_ image: UIImage) -> Data? {
         let maxWidth: CGFloat = 720
@@ -59,6 +67,7 @@ import WidgetKit
             apply(state, to: &cache.vehicles[index])
         }
         WidgetCenter.shared.reloadTimelines(ofKind: WidgetStore.kind)
+        WidgetCenter.shared.reloadTimelines(ofKind: WidgetStore.standaloneKind)
     }
     private static func apply(_ state: VehicleSnapshot, to record: inout WidgetVehicleRecord) {
         record.range = state.rangeKm; record.fuel = state.fuelPercent
@@ -69,6 +78,22 @@ import WidgetKit
         let closure = VehicleClosureStatus(snapshot: state)
         record.unclosedDetail = closure.unclosedDetail.isEmpty ? nil : closure.unclosedDetail
         record.closureUnknown = closure.hasUnknown
+    }
+}
+
+/// In-app widget settings (vehicle/buttons/sticker, standalone VIN):
+/// written to the shared cache the static widgets read, then both
+/// timelines reload so the desktop updates without long-press editing.
+@MainActor enum WidgetSettingsStore {
+    static func load() -> WidgetDisplaySettings { WidgetStore().load().displaySettings }
+    static func save(_ edit: (inout WidgetDisplaySettings) -> Void) {
+        WidgetStore().update { cache in
+            var settings = cache.displaySettings
+            edit(&settings)
+            cache.settings = settings
+        }
+        WidgetCenter.shared.reloadTimelines(ofKind: WidgetStore.kind)
+        WidgetCenter.shared.reloadTimelines(ofKind: WidgetStore.standaloneKind)
     }
 }
 

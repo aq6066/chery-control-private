@@ -76,6 +76,38 @@ final class WidgetStoreTests: XCTestCase {
         XCTAssertNil(legacy.unclosedDetail)
         XCTAssertNil(legacy.closureUnknown)
     }
+    func testSharedVehicleDefaultsToCurrentAndPinnedChoiceWins() {
+        let a = WidgetVehicleRecord(id: "LVTDEMA1234567890", name: "A", platform: "0")
+        let b = WidgetVehicleRecord(id: "LVTDEMA1234567891", name: "B", platform: "1")
+        var cache = WidgetCache(vehicles: [a, b], loggedIn: true, currentVehicleID: b.id)
+        XCTAssertEqual(cache.sharedVehicle(), b)
+        cache.settings = WidgetDisplaySettings(vehicleID: a.id, buttons: [])
+        XCTAssertEqual(cache.sharedVehicle(), a)
+        XCTAssertEqual(cache.displaySettings.buttons, [])
+        // Pinned vehicle gone: fall back to current instead of placeholder.
+        cache.settings = WidgetDisplaySettings(vehicleID: "missing")
+        XCTAssertEqual(cache.sharedVehicle(), b)
+        cache.currentVehicleID = nil
+        XCTAssertEqual(cache.sharedVehicle(), a)
+        cache.loggedIn = false
+        XCTAssertNil(cache.sharedVehicle())
+    }
+    func testDisplaySettingsRoundTripAndOldCacheStillDecodes() throws {
+        var cache = WidgetCache(vehicles: [], loggedIn: true, currentVehicleID: "LVTDEMA1234567890")
+        cache.settings = WidgetDisplaySettings(
+            vehicleID: "LVTDEMA1234567890", buttons: ["lock", "refresh"],
+            sticker: "custom", stickerCode: "code",
+            standaloneVIN: "LVTDEMA1234567891", standaloneName: "独立",
+            standaloneService: "zhiyun", standaloneButtons: ["lock"],
+            standaloneSticker: "suv", standaloneStickerCode: "")
+        let decoded = try JSONDecoder().decode(WidgetCache.self, from: JSONEncoder().encode(cache))
+        XCTAssertEqual(decoded, cache)
+        // Cache written before settings/currentVehicleID existed.
+        let old = #"{"vehicles":[],"loggedIn":true,"message":"x"}"#
+        let legacy = try JSONDecoder().decode(WidgetCache.self, from: Data(old.utf8))
+        XCTAssertNil(legacy.settings); XCTAssertNil(legacy.currentVehicleID)
+        XCTAssertEqual(legacy.displaySettings, WidgetDisplaySettings())
+    }
     func testStandaloneConfigurationNeedsExactVINButNoSharedContainer() {
         XCTAssertEqual(StandaloneWidgetConfiguration.vehicle(vin: "LVTDEMA1234567890", name: "智云", provider: "zhiyun")?.id, "zhiyun:LVTDEMA1234567890")
         XCTAssertNil(StandaloneWidgetConfiguration.vehicle(vin: "LVTDEMA1234567890", name: "车", provider: "unknown"))

@@ -84,11 +84,33 @@ final class AftermarketBoxKeyService: NSObject, ObservableObject {
                  if proximityEnabled { start(); requestNotificationAuthorizationIfNeeded() }
                  resetProximityCounters() }
     }
+    /// 滞回最小间隔（dB）：上锁阈值至少比开锁阈值低这么多。
+    /// 2026-12-24 用户实测：两阈值都设在 -90 附近时间隔≈0，滞回区消失，
+    /// 信号在 -90 多来回抖动就会频繁开关锁切换。设置时自动修正
+    /// （拖开锁滑杆时上锁跟随下压、拖上锁滑杆时上锁封顶在开锁-8），
+    /// 判定一律用下面的有效值，旧存档间隔不足也兜底。
+    static let minThresholdGap: Double = 8
     @Published var unlockThreshold: Double = (UserDefaults.standard.object(forKey: "aftermarket.proximity.unlockRSSI") as? Double) ?? -65 {
-        didSet { UserDefaults.standard.set(unlockThreshold, forKey: "aftermarket.proximity.unlockRSSI") }
+        didSet {
+            UserDefaults.standard.set(unlockThreshold, forKey: "aftermarket.proximity.unlockRSSI")
+            if lockThreshold > unlockThreshold - Self.minThresholdGap {
+                lockThreshold = unlockThreshold - Self.minThresholdGap
+            }
+        }
     }
     @Published var lockThreshold: Double = (UserDefaults.standard.object(forKey: "aftermarket.proximity.lockRSSI") as? Double) ?? -85 {
-        didSet { UserDefaults.standard.set(lockThreshold, forKey: "aftermarket.proximity.lockRSSI") }
+        didSet {
+            // 在 didSet 内赋值不重入 didSet，修正后手动持久化修正值。
+            if lockThreshold > unlockThreshold - Self.minThresholdGap {
+                lockThreshold = unlockThreshold - Self.minThresholdGap
+            }
+            UserDefaults.standard.set(lockThreshold, forKey: "aftermarket.proximity.lockRSSI")
+        }
+    }
+    /// 判定用有效阈值：无论存档/滑杆怎么设，上锁恒比开锁低 ≥8 dB。
+    var effectiveUnlockThreshold: Double { unlockThreshold }
+    var effectiveLockThreshold: Double {
+        min(lockThreshold, unlockThreshold - Self.minThresholdGap)
     }
     /// 当前 RSSI（滑动平均后），nil = 未连接/未读到。设置页实时显示供校准。
     @Published private(set) var currentRSSI: Double?
@@ -121,32 +143,42 @@ final class AftermarketBoxKeyService: NSObject, ObservableObject {
         UserDefaults.standard.string(forKey: "aftermarket.proximity.lastAction")
             .flatMap(Command.init(rawValue:))
     }()
-    // 感应判定（2026-12-23 用户实测走近开锁慢、走远上锁正常，只提速开锁）：
-    // 采样 1 秒 → 0.5 秒；开锁用最近 3 点平均（跨度 1 秒）+ 连续 3 次命中
-    // （首末命中跨度 1 秒），比原 5 点平均 + 1 秒采样连续 3 次灵敏。
-    // 上锁用 9 点平均（跨度 4 秒）平滑。
-    // 防误开保留：仍须连续命中、滞回区、已开锁不重发、同方向 30 秒冷却。
+    // 感应判定（采样 0.5 秒；2026-12-24 边缘优化，用户开锁 -90 / 上锁 -100，
+    // 信号在 -90 多波动时曾频繁开关锁切换）：
+    // 不用反向动作冷却（拿东西快速离车会被推迟、蓝牙先断就漏锁），
+    // 改靠中值平滑 + 滞回 + 连续确认抑制抖动：
+    // 开锁：最近 5 点中值（跨度 2 秒）≥ 开锁阈值，且 5 点平均不低于
+    //   阈值-3（防个别强尖峰把中值顶过线），连续 3 次命中（跨度 1 秒）。
+    //   中值对单点尖峰/凹陷不敏感，边缘来回抖凑不满连续命中；
+    //   2026-12-24 用户要求走近约 2 秒开锁（原连续 4 次约 2.5 秒），
+    //   只减一次确认、保留 5 点中值与平均护栏，边缘防抖不靠确认次数硬撑。
+    // 上锁：最近 7 点中值（跨度 3 秒）≤ 上锁阈值，且 7 点平均不高于
+    //   阈值+1，连续 2 次命中（跨度 0.5 秒）。2026-12-24 用户要求走远
+    //   约 3 秒上锁（原 9 点+5 次约 5 秒）；平均护栏收紧 1 dB 补偿
+    //   窗口/确认缩短，7 点中值须至少 4 点弱信号才越线，边缘来回抖
+    //   仍凑不满；绕车凹陷另有 5 秒宽限与回升取消兜底。
+    // 防误开保留：连续命中、滞回区（间隔强制 ≥8 dB）、已开锁不重发、
+    // 同方向 30 秒冷却。
     //
     // 绕车误上锁防护（2026-12-23 用户实测：副驾旁解锁后绕车头到主驾，
     // 车身遮挡使信号短暂变弱，会先闭锁再解锁）三层：
-    // ① 开锁宽限期：任一开锁帧发出后 10 秒内不上锁、不积累走远命中，
-    //    覆盖刚解锁就绕车头/开门上车这段；代价是解锁后立刻走远，
-    //    上锁最多推迟到宽限期满后再走持续确认。
-    // ② 持续弱确认：上锁须 9 点平均 ≤ 上锁阈值连续 11 次命中
-    //    （0.5 秒采样，首末跨度 5 秒）才发帧。绕车头的遮挡凹陷
-    //    一般只有几秒，平均值短暂跌破阈值凑不满 5 秒；真走远
-    //    信号持续弱，只是比原连续 5 次（跨度 2 秒）晚约 3 秒上锁。
-    // ③ 回升取消：走远命中积累中，3 点平均（短窗，反应快）一旦回升到
-    //    上锁阈值 + 8 dB 以上，说明人已回到信号较好处（绕到主驾一侧），
-    //    立即清零上锁计时，不等 9 点平均慢慢爬回来。开/上锁阈值
-    //    间隔不足 8 dB 时此层被开锁分支覆盖（回升到开锁阈值即清零）。
+    // ① 开锁宽限期：任一开锁帧发出后 5 秒内不发上锁帧（2026-12-24 用户要求，原 10 秒），覆盖刚解锁就
+    //    绕车头/开门上车这段；但宽限期内照常积累走远命中（信号回升即
+    //    清零，见③），拿东西立刻走远时宽限期一满、命中已达标就上锁，
+    //    不再叠加一轮持续确认。
+    // ② 持续弱确认：上锁须 7 点中值 ≤ 上锁阈值连续 2 次命中才发帧。
+    // ③ 回升取消：走远命中积累中，5 点中值一旦回升到上锁阈值 + 8 dB
+    //    以上，说明人已回到信号较好处（绕到主驾一侧），立即清零上锁
+    //    计时，不等 7 点中值慢慢爬回来。阈值间隔强制 ≥8 dB
+    //    （见 minThresholdGap），间隔恰为 8 时此层与开锁分支同界。
     private let rssiPollInterval: TimeInterval = 0.5
-    private let unlockWindowSamples = 3
+    private let unlockWindowSamples = 5
     private let unlockDebounceSamples = 3
-    private let lockWindowSamples = 9
-    private let lockDebounceSamples = 11
+    private let lockWindowSamples = 7
+    private let lockDebounceSamples = 2
+    private let lockAvgMargin: Double = 1  // 上锁平均护栏：7 点平均 ≤ 阈值+此值
     private let proximityCooldown: TimeInterval = 30  // 同方向 30 秒内不重发
-    private let unlockGracePeriod: TimeInterval = 10  // 开锁后宽限期，期间不上锁
+    private let unlockGracePeriod: TimeInterval = 5  // 开锁后宽限期，期间不上锁
     private let lockRecoveryMargin: Double = 8  // 短窗回升到上锁阈值+此值取消上锁计时
     private var lastUnlockSentAt: Date = .distantPast  // 最近一次开锁帧发出时刻（宽限期起算）
     private var graceLogShownForUnlockAt: Date?  // 同一次宽限期只记一条日志
@@ -199,6 +231,16 @@ final class AftermarketBoxKeyService: NSObject, ObservableObject {
     var isConnected: Bool {
         if case .connected = state { return true }
         return false
+    }
+
+    override init() {
+        super.init()
+        // 旧存档两阈值间隔不足 8 dB（如都设 -90）时启动即修正并持久化，
+        // 设置页滑杆显示的就是有效值。init 内赋值不触发 didSet，手动存。
+        if lockThreshold > unlockThreshold - Self.minThresholdGap {
+            lockThreshold = unlockThreshold - Self.minThresholdGap
+            UserDefaults.standard.set(lockThreshold, forKey: "aftermarket.proximity.lockRSSI")
+        }
     }
 
     /// 创建 central（带状态恢复）。App 启动即调用：系统回收 App 后，
@@ -409,7 +451,7 @@ final class AftermarketBoxKeyService: NSObject, ObservableObject {
         if command == .lock { proximityLocked = true }
         if command == .unlock {
             proximityLocked = false
-            lastUnlockSentAt = now  // 开锁宽限期起算：10 秒内感应不上锁（绕车防误锁）
+            lastUnlockSentAt = now  // 开锁宽限期起算：5 秒内感应不上锁（绕车防误锁）
         }
         if reason == .proximityThreshold {
             lastProximityActionAt = now
@@ -680,7 +722,7 @@ final class AftermarketBoxKeyService: NSObject, ObservableObject {
             "蓝牙钥匙感应日志",
             "导出时间：\(formatter.string(from: Date()))",
             "连接状态：\(state.label)",
-            "感应模式：\(proximityEnabled ? "开" : "关")，开锁阈值 \(Int(unlockThreshold)) dBm，上锁阈值 \(Int(lockThreshold)) dBm",
+            "感应模式：\(proximityEnabled ? "开" : "关")，开锁阈值 \(Int(effectiveUnlockThreshold)) dBm，上锁阈值 \(Int(effectiveLockThreshold)) dBm（间隔至少 \(Int(Self.minThresholdGap)) dB）",
             "感应锁状态：\(proximityLocked.map { $0 ? "已上锁" : "已开锁" } ?? "未知")",
             "电瓶电压：\(batteryVoltage.map { String(format: "%.1f V", $0) } ?? "未知")\(batteryVoltageUpdatedAt.map { "（\(formatter.string(from: $0))）" } ?? "")",
             "----",
@@ -758,28 +800,40 @@ final class AftermarketBoxKeyService: NSObject, ObservableObject {
 
     private func handleRSSI(_ value: Int) {
         rssiSamples.append(Double(value))
-        if rssiSamples.count > lockWindowSamples {
-            rssiSamples.removeFirst(rssiSamples.count - lockWindowSamples)
+        let sampleCapacity = max(lockWindowSamples, 9)  // 显示用 9 点平均，样本至少留 9 点
+        if rssiSamples.count > sampleCapacity {
+            rssiSamples.removeFirst(rssiSamples.count - sampleCapacity)
         }
-        // 开锁用最近 3 点平均（灵敏，兼作上锁计时的回升取消信号），
-        // 上锁/显示用 9 点平均（0.5 秒采样下跨度 4 秒，平滑遮挡凹陷）。
+        // 开锁用最近 5 点中值（兼作上锁计时的回升取消信号），
+        // 上锁用 7 点中值；显示用 9 点平均（校准口径不变）。
+        // 中值对单点尖峰/凹陷不敏感，边缘 -90 多来回抖不反转判定；
+        // 再加平均值护栏，防双峰波动时中值单独越线。
         func average(last count: Int) -> Double {
             let window = rssiSamples.suffix(count)
             return window.reduce(0, +) / Double(window.count)
         }
+        func median(last count: Int) -> Double {
+            let window = rssiSamples.suffix(count).sorted()
+            let mid = window.count / 2
+            return window.count % 2 == 1
+                ? window[mid]
+                : (window[mid - 1] + window[mid]) / 2
+        }
+        let unlockMedian = median(last: unlockWindowSamples)
         let unlockAvg = average(last: unlockWindowSamples)
+        let lockMedian = median(last: lockWindowSamples)
         let lockAvg = average(last: lockWindowSamples)
-        currentRSSI = lockAvg
+        currentRSSI = average(last: 9)
         guard proximityEnabled, isConnected else { return }
         // 上锁只保留走远阈值一条路径：原「断开后重连补发」与阈值上锁重复，
         // 已删除（2026-12-22 实测离车锁两次）。已上锁状态持久化，绝不重发。
         // 判定日志细化（借鉴简车）：触发/跳过都记平滑 RSSI、阈值、命中计数与快照状态，
         // 方便车边调参；被状态/冷却挡下只在命中数刚达标那一次记，不刷屏。
-        if unlockAvg >= unlockThreshold {
+        if unlockMedian >= effectiveUnlockThreshold, unlockAvg >= effectiveUnlockThreshold - 3 {
             nearCount += 1; farCount = 0
             guard nearCount >= unlockDebounceSamples else { return }
             let hits = nearCount
-            let detail = "平滑 \(String(format: "%.1f", unlockAvg)) dBm ≥ 开锁阈值 \(Int(unlockThreshold))，命中 \(hits)/\(unlockDebounceSamples)"
+            let detail = "中值 \(String(format: "%.1f", unlockMedian)) dBm ≥ 开锁阈值 \(Int(effectiveUnlockThreshold))，命中 \(hits)/\(unlockDebounceSamples)"
             if proximityLocked == false {
                 if hits == unlockDebounceSamples { log("感应判定：走近（\(detail)），已是开锁状态，跳过") }
                 return
@@ -810,32 +864,32 @@ final class AftermarketBoxKeyService: NSObject, ObservableObject {
             }
             log("感应：走近（\(detail)），自动开锁（\(snapshotDescription(snapshot))）")
             send(.unlock, reason: .proximityThreshold)
-        } else if lockAvg <= lockThreshold {
-            // 绕车误上锁防护①：开锁后宽限期内不上锁、不积累走远命中
-            // （副驾解锁后绕车头到主驾，遮挡凹陷落在这段时间里）。
+        } else if lockMedian <= effectiveLockThreshold, lockAvg <= effectiveLockThreshold + lockAvgMargin {
+            // 绕车误上锁防护③：短窗（5 点中值）已回升到上锁阈值 + 8 dB 以上，
+            // 说明人回到信号较好处，只是 7 点中值还没爬回来，取消上锁计时。
+            if unlockMedian >= effectiveLockThreshold + lockRecoveryMargin {
+                if farCount > 0 {
+                    log("感应判定：信号回升（短窗中值 \(String(format: "%.1f", unlockMedian)) dBm ≥ 上锁阈值+\(Int(lockRecoveryMargin))），取消上锁计时（已积累 \(farCount)/\(lockDebounceSamples)）")
+                }
+                resetProximityCounters()
+                return
+            }
+            // 防护②：须持续弱连续 2 次命中（跨度 0.5 秒）才上锁，见参数注释。
+            farCount += 1; nearCount = 0
+            // 防护①：开锁后宽限期内不发上锁帧（副驾解锁后绕车头到主驾，
+            // 遮挡凹陷落在这段时间里），但照常积累命中——拿东西立刻走远时
+            // 宽限期一满命中已达标、下一采样即上锁；绕车回升则由③清零。
             let sinceUnlock = Date().timeIntervalSince(lastUnlockSentAt)
             if sinceUnlock < unlockGracePeriod {
                 if graceLogShownForUnlockAt != lastUnlockSentAt {
                     graceLogShownForUnlockAt = lastUnlockSentAt
-                    log("感应判定：信号变弱（平滑 \(String(format: "%.1f", lockAvg)) dBm ≤ 上锁阈值 \(Int(lockThreshold))），但开锁后 \(Int(unlockGracePeriod)) 秒宽限期内，跳过上锁")
+                    log("感应判定：信号变弱（中值 \(String(format: "%.1f", lockMedian)) dBm ≤ 上锁阈值 \(Int(effectiveLockThreshold))），开锁后 \(Int(unlockGracePeriod)) 秒宽限期内暂不上锁，命中照常积累")
                 }
-                resetProximityCounters()
                 return
             }
-            // 绕车误上锁防护③：短窗（3 点平均）已回升到上锁阈值 + 8 dB 以上，
-            // 说明人回到信号较好处，只是 9 点平均还没爬回来，取消上锁计时。
-            if unlockAvg >= lockThreshold + lockRecoveryMargin {
-                if farCount > 0 {
-                    log("感应判定：信号回升（短窗 \(String(format: "%.1f", unlockAvg)) dBm ≥ 上锁阈值+\(Int(lockRecoveryMargin))），取消上锁计时（已积累 \(farCount)/\(lockDebounceSamples)）")
-                }
-                resetProximityCounters()
-                return
-            }
-            // 防护②：须持续弱连续 11 次命中（跨度 5 秒）才上锁，见参数注释。
-            farCount += 1; nearCount = 0
             guard farCount >= lockDebounceSamples else { return }
             let hits = farCount
-            let detail = "平滑 \(String(format: "%.1f", lockAvg)) dBm ≤ 上锁阈值 \(Int(lockThreshold))，命中 \(hits)/\(lockDebounceSamples)"
+            let detail = "中值 \(String(format: "%.1f", lockMedian)) dBm ≤ 上锁阈值 \(Int(effectiveLockThreshold))，命中 \(hits)/\(lockDebounceSamples)"
             if proximityLocked == true {
                 if hits == lockDebounceSamples { log("感应判定：走远（\(detail)），已是上锁状态，跳过") }
                 return
