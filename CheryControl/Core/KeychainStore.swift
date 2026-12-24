@@ -74,12 +74,24 @@ public enum KeychainStore {
         try save(code, account: account)
     }
 
-    private static func query(account: String) -> [String: Any] {
-        [
+    /// Queries to try, most specific first: the keychain access group both
+    /// embedded profiles grant (resolved at runtime, so re-signing with a
+    /// different certificate needs no code change), then the system default
+    /// group for items written before a group was specified.
+    private static func queries(account: String) -> [[String: Any]] {
+        let base: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
         ]
+        guard let group = AppGroupResolver.sharedKeychainAccessGroup else { return [base] }
+        var grouped = base
+        grouped[kSecAttrAccessGroup as String] = group
+        return [grouped, base]
+    }
+
+    private static func query(account: String) -> [String: Any] {
+        queries(account: account)[0]
     }
 
     private static func load<T: Decodable>(account: String, as type: T.Type) throws -> T? {
@@ -87,7 +99,13 @@ public enum KeychainStore {
         q[kSecReturnData as String] = true
         q[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: CFTypeRef?
-        let status = SecItemCopyMatching(q as CFDictionary, &result)
+        var status = SecItemCopyMatching(q as CFDictionary, &result)
+        if status == errSecItemNotFound, queries(account: account).count > 1 {
+            var fallback = queries(account: account)[1]
+            fallback[kSecReturnData as String] = true
+            fallback[kSecMatchLimit as String] = kSecMatchLimitOne
+            status = SecItemCopyMatching(fallback as CFDictionary, &result)
+        }
         if status == errSecItemNotFound { return nil }
         guard status == errSecSuccess, let data = result as? Data else {
             throw CredentialStoreError.unavailable
@@ -112,9 +130,11 @@ public enum KeychainStore {
     }
 
     private static func clear(account: String) throws {
-        let status = SecItemDelete(query(account: account) as CFDictionary)
-        guard status == errSecSuccess || status == errSecItemNotFound else {
-            throw CredentialStoreError.unavailable
+        for q in queries(account: account) {
+            let status = SecItemDelete(q as CFDictionary)
+            guard status == errSecSuccess || status == errSecItemNotFound else {
+                throw CredentialStoreError.unavailable
+            }
         }
     }
 }

@@ -72,6 +72,7 @@
 - 新 App 图标（本地未上传）：简约轿车+绿色蓝牙钥匙，浅色白底黑车（AppIcon.png）、深色黑底白车（AppIcon-Dark.png，Contents.json luminosity=dark 外观，iOS 18+ 深色模式自动切换；深色源图圆角外白边已补为背景黑），均为 1024×1024 RGB 无透明。手表图标未动。
 - App 显示名（本地未上传）：改为「瑞行车控」（主 App/手表/手表复杂功能 INFOPLIST_KEY_CFBundleDisplayName 共 6 处 Debug/Release，小组件 Config/WidgetInfo.plist 为「瑞行车控组件」；App 内/小组件/手表用户可见旧名一并统一）。包名不变（app.serval4238.taurus3258 及 .widgets/.watch/.watch.complications），覆盖安装保留数据。
 
+- 动态 App Group（v2.0）：主 App 与小组件运行时读各自 embedded.mobileprovision，取 com.apple.security.application-groups 交集并验证容器可用，无描述文件时回退默认 group.cn.local.CheryControl.w；钥匙串 access group 同样取交集（读不到回退系统默认组，旧条目无组兜底）。Bundle ID 恢复通用 cn.local.CheryControl.w（.widgets/.watch/.watch.complications），不再绑定某一证书固定标识，换证书只要签名工具给两端共同 App Group 即可；装上是新 App，需重新登录、感应重设、桌面组件删掉重加。
 ## 启动顿卡优化（本地，未上传）
 - 根因：快照无缓存先显示「—」等云端串行返回；自定义车图在主线程同步读文件+全尺寸解码（无抠图缓存时还同步跑 Vision 去背景）；loggedIn/vehicles/snapshot 每次 didSet 都同步发布小组件（含车图 PNG 编码+时间线刷新）。
 - HomeStateCache 接入：启动先显示上次快照（含锁/发动机/胎压/门窗，标注缓存），刷新成功后后台落盘；同车刷新不再清空快照；登出/会话过期清缓存。

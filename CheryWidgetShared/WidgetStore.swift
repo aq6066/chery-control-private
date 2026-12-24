@@ -37,8 +37,9 @@ struct WidgetStore: Sendable {
     let directory: URL?
     init(directory: URL? = nil) {
         #if os(iOS)
-        let group = Bundle.main.object(forInfoDictionaryKey: "CheryWidgetAppGroup") as? String ?? "group.f6ec5d42554c0b3a.1"
-        self.directory = directory ?? FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group)
+        // Runtime-resolved from both embedded provisioning profiles so any
+        // signing certificate that grants a common App Group works.
+        self.directory = directory ?? AppGroupResolver.sharedContainerURL
         #else
         self.directory = directory
         #endif

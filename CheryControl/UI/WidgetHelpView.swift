@@ -29,6 +29,7 @@ struct WidgetHelpView: View {
             Section("签名兼容检查") {
                 LabeledContent("主 App", value: WidgetSigningCheck.status(bundle: .main).title)
                 LabeledContent("小组件", value: WidgetSigningCheck.embeddedWidgetBundle.map { WidgetSigningCheck.status(bundle: $0).title } ?? "未找到扩展")
+                LabeledContent("实际 App Group", value: AppGroupResolver.sharedGroup ?? "无可用组")
                 Text("独立控制无需 App Group，但仍需要主 App 和小组件各自具有匹配 Bundle ID 的签名与描述文件。将同一份固定应用标识的描述文件套给两者，可能导致组件停留在占位状态，配置和按钮的 App Intent 无法解析。请使用分别匹配两者标识的描述文件，或使用 Xcode 个人账号自动签名。")
                     .font(.caption).foregroundStyle(.secondary)
                 Text("此处只核对包内描述文件标识，不能代替系统签名校验；显示匹配也不代表所有权限均有效。")

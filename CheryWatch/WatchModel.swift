@@ -68,7 +68,7 @@ struct WatchConfirmation {
         configuration = reply.state == nil ? "" : reply.message
         if let data = try? JSONEncoder().encode(reply) { defaults.set(data, forKey: "watch.context") }
         // Only the app writes the complication cache. No command data is shared.
-        let shared = UserDefaults(suiteName: "group.f6ec5d42554c0b3a.2")
+        let shared = UserDefaults(suiteName: "group.cn.local.CheryControl.w.watch")
         if let state, let data = try? JSONEncoder().encode(state) { shared?.set(data, forKey: "watch.state") }
         else { shared?.removeObject(forKey: "watch.state") }
         WidgetCenter.shared.reloadAllTimelines()
