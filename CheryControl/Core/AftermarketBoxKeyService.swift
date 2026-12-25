@@ -172,11 +172,21 @@ final class AftermarketBoxKeyService: NSObject, ObservableObject {
     //    计时，不等 7 点中值慢慢爬回来。阈值间隔强制 ≥8 dB
     //    （见 minThresholdGap），间隔恰为 8 时此层与开锁分支同界。
     private let rssiPollInterval: TimeInterval = 0.5
-    private let unlockWindowSamples = 5
-    private let unlockDebounceSamples = 3
+    private let unlockWindowSamples = 3
+    private let unlockDebounceSamples = 2
     private let lockWindowSamples = 7
     private let lockDebounceSamples = 2
     private let lockAvgMargin: Double = 1  // 上锁平均护栏：7 点平均 ≤ 阈值+此值
+    // 趋势预测提前开锁（2026-12-25 实测：主驾 -60、门外 -70，
+    // 开锁阈值 -90 却要到主驾门边约 1 米才触发，信号上报/平滑滞后明显；
+    // 闭锁 -100 车尾后 3 米触发属正常，不动上锁侧）：
+    // 最近 4 点（跨度 1.5 秒）持续上升 ≥4 dB、最新点已进阈值-5 以内、
+    // 3 点中值 ≥ 阈值-4 时，判定正在走近、提前开锁，不等中值爬过阈值。
+    // 防抖：须 4 点单调不降（边缘来回抖不满足）、最新点不低于阈值-5
+    // （不会在远处误开）、已开锁不重发、同方向冷却与滞回不变。
+    private let trendWindowSamples = 4
+    private let trendRiseDB: Double = 4
+    private let trendMarginDB: Double = 5
     private let proximityCooldown: TimeInterval = 30  // 同方向 30 秒内不重发
     private let unlockGracePeriod: TimeInterval = 5  // 开锁后宽限期，期间不上锁
     private let lockRecoveryMargin: Double = 8  // 短窗回升到上锁阈值+此值取消上锁计时
@@ -830,17 +840,23 @@ final class AftermarketBoxKeyService: NSObject, ObservableObject {
         let unlockAvg = average(last: unlockWindowSamples)
         let lockMedian = median(last: lockWindowSamples)
         let lockAvg = average(last: lockWindowSamples)
-        currentRSSI = average(last: 9)
+        currentRSSI = average(last: 3)  // 显示用 3 点平均，减小滞后（原 9 点变化太慢）
         guard proximityEnabled, isConnected else { return }
         // 上锁只保留走远阈值一条路径：原「断开后重连补发」与阈值上锁重复，
         // 已删除（2026-12-22 实测离车锁两次）。已上锁状态持久化，绝不重发。
         // 判定日志细化（借鉴简车）：触发/跳过都记平滑 RSSI、阈值、命中计数与快照状态，
         // 方便车边调参；被状态/冷却挡下只在命中数刚达标那一次记，不刷屏。
-        if unlockMedian >= effectiveUnlockThreshold, unlockAvg >= effectiveUnlockThreshold - 3 {
+        let trendSamples = Array(rssiSamples.suffix(trendWindowSamples))
+        let trendRising = trendSamples.count == trendWindowSamples
+            && zip(trendSamples, trendSamples.dropFirst()).allSatisfy { $1 >= $0 }
+            && (trendSamples.last ?? -999) - (trendSamples.first ?? 0) >= trendRiseDB
+            && (trendSamples.last ?? -999) >= effectiveUnlockThreshold - trendMarginDB
+            && unlockMedian >= effectiveUnlockThreshold - 4
+        if (unlockMedian >= effectiveUnlockThreshold && unlockAvg >= effectiveUnlockThreshold - 3) || trendRising {
             nearCount += 1; farCount = 0
             guard nearCount >= unlockDebounceSamples else { return }
             let hits = nearCount
-            let detail = "中值 \(String(format: "%.1f", unlockMedian)) dBm ≥ 开锁阈值 \(Int(effectiveUnlockThreshold))，命中 \(hits)/\(unlockDebounceSamples)"
+            let detail = trendRising && unlockMedian < effectiveUnlockThreshold ? "趋势走近（最新 \(Int(trendSamples.last ?? 0)) dBm 持续上升，中值 \(String(format: "%.1f", unlockMedian))），命中 \(hits)/\(unlockDebounceSamples)" : "中值 \(String(format: "%.1f", unlockMedian)) dBm ≥ 开锁阈值 \(Int(effectiveUnlockThreshold))，命中 \(hits)/\(unlockDebounceSamples)"
             if proximityLocked == false {
                 if hits == unlockDebounceSamples { log("感应判定：走近（\(detail)），已是开锁状态，跳过") }
                 return

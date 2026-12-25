@@ -469,6 +469,8 @@ struct GarageView: View {
     @State private var homeButtons: [HomeControlButton] = HomeControlButtonStore.load()
     @State private var editingHomeButtons = false
     @State private var draggingHomeButton: HomeControlButton?
+    @State private var replacingHomeButton: HomeControlButton?
+    @State private var homeEditEnteredAt: Date?
     @State private var lastHandledAlertRequest = 0
     #if BLUETOOTH_KEYS_ENABLED
     @State private var showBluetoothKey = false
@@ -664,6 +666,11 @@ struct GarageView: View {
         .sheet(item: $editingMacro) { macro in
             MacroEditorSheet(existing: macro)
         }
+        .sheet(item: $replacingHomeButton) { current in
+            if let car = model.selected {
+                homeButtonReplaceSheet(current: current, car: car)
+            }
+        }
         .sheet(isPresented: $showBoxStatus) {
             BoxKeyStatusSheet()
                 .presentationDetents([.medium])
@@ -840,7 +847,7 @@ struct GarageView: View {
                     Button("完成") { editingHomeButtons = false }
                         .font(.subheadline.weight(.semibold))
                 }
-                Text("拖动排序，点左上角减号删除，点下方添加补回。前四个为大卡。")
+                Text("点按钮更换功能，拖动排序，点左上角减号删除，点下方添加补回。前四个为大卡。")
                     .font(.caption).foregroundStyle(theme.secondaryText)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -903,22 +910,111 @@ struct GarageView: View {
 
     private func enterHomeButtonEditing() {
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        homeEditEnteredAt = Date()
         editingHomeButtons = true
+    }
+
+    private func handleHomeButtonTap(_ button: HomeControlButton, spec: HomeButtonSpec) {
+        if editingHomeButtons {
+            // 长按松手时按钮的 tap 也会触发，刚进入编辑的这一次不打开更换列表。
+            if let enteredAt = homeEditEnteredAt, Date().timeIntervalSince(enteredAt) < 0.8 { return }
+            replacingHomeButton = button
+        } else {
+            spec.action()
+        }
+    }
+
+    @ViewBuilder
+    private func homeButtonReplaceSheet(current: HomeControlButton, car: Vehicle) -> some View {
+        NavigationStack {
+            List {
+                Section {
+                    ForEach(HomeControlButton.allCases.filter { $0 == current || isHomeButtonAvailable($0, car: car) }) { candidate in
+                        Button {
+                            replaceHomeButton(current, with: candidate)
+                            replacingHomeButton = nil
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: candidate.icon)
+                                    .frame(width: 28)
+                                Text(candidate.title)
+                                    .foregroundStyle(.primary)
+                                Spacer()
+                                if candidate == current {
+                                    Text("当前").font(.caption).foregroundStyle(.secondary)
+                                    Image(systemName: "checkmark").foregroundStyle(Color.accentColor)
+                                } else if homeButtons.contains(candidate) {
+                                    Text("与首页交换").font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                } footer: {
+                    Text("选择后替换「\(current.title)」这个位置；选已在首页的功能会与它交换位置。")
+                }
+            }
+            .navigationTitle("更换功能")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { replacingHomeButton = nil }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+    }
+
+    private func replaceHomeButton(_ current: HomeControlButton, with candidate: HomeControlButton) {
+        guard candidate != current, let currentIndex = homeButtons.firstIndex(of: current) else { return }
+        if let candidateIndex = homeButtons.firstIndex(of: candidate) {
+            homeButtons.swapAt(currentIndex, candidateIndex)
+        } else {
+            homeButtons[currentIndex] = candidate
+        }
+        persistHomeButtons()
     }
 
     @ViewBuilder
     private func homeButtonCard(_ button: HomeControlButton, big: Bool, car: Vehicle, theme: StudioTheme) -> some View {
         let spec = homeButtonSpec(button, car: car)
+        // 关键：onDrag 本身靠长按启动，未编辑时若也挂上，长按会先进入系统拖动
+        // 预览（截图里的悬浮卡片），编辑模式永远进不去、只能拖排序。
+        // 因此拖放修饰符只在编辑模式下挂载；未编辑时长按只进编辑模式。
+        if editingHomeButtons {
+            homeButtonCardBase(button, big: big, spec: spec, theme: theme)
+                .onDrag {
+                    draggingHomeButton = button
+                    return NSItemProvider(object: button.rawValue as NSString)
+                }
+                .onDrop(of: [UTType.text], isTargeted: nil) { _ in
+                    guard let source = draggingHomeButton, source != button,
+                          let from = homeButtons.firstIndex(of: source),
+                          let to = homeButtons.firstIndex(of: button) else { return false }
+                    homeButtons.move(fromOffsets: IndexSet(integer: from),
+                                     toOffset: to > from ? to + 1 : to)
+                    draggingHomeButton = nil
+                    persistHomeButtons()
+                    return true
+                }
+        } else {
+            homeButtonCardBase(button, big: big, spec: spec, theme: theme)
+        }
+    }
+
+    @ViewBuilder
+    private func homeButtonCardBase(_ button: HomeControlButton, big: Bool,
+                                    spec: HomeButtonSpec, theme: StudioTheme) -> some View {
         Group {
             if big {
                 homeBigCard(title: spec.title, subtitle: spec.subtitle, icon: spec.icon,
                             tint: spec.tint, theme: theme, loading: spec.loading) {
-                    if !editingHomeButtons { spec.action() }
+                    handleHomeButtonTap(button, spec: spec)
                 }
             } else {
                 homeGridCard(title: spec.title, icon: spec.icon, tint: spec.tint,
                              theme: theme, loading: spec.loading) {
-                    if !editingHomeButtons { spec.action() }
+                    handleHomeButtonTap(button, spec: spec)
                 }
             }
         }
@@ -946,24 +1042,11 @@ struct GarageView: View {
                     .allowsHitTesting(false)
             }
         }
-        .onLongPressGesture(minimumDuration: 0.45) {
-            if !editingHomeButtons { enterHomeButtonEditing() }
-        }
-        .onDrag {
-            guard editingHomeButtons else { return NSItemProvider() }
-            draggingHomeButton = button
-            return NSItemProvider(object: button.rawValue as NSString)
-        }
-        .onDrop(of: [UTType.text], isTargeted: nil) { _ in
-            guard editingHomeButtons, let source = draggingHomeButton, source != button,
-                  let from = homeButtons.firstIndex(of: source),
-                  let to = homeButtons.firstIndex(of: button) else { return false }
-            homeButtons.move(fromOffsets: IndexSet(integer: from),
-                             toOffset: to > from ? to + 1 : to)
-            draggingHomeButton = nil
-            persistHomeButtons()
-            return true
-        }
+        .simultaneousGesture(
+            LongPressGesture(minimumDuration: 0.45).onEnded { _ in
+                if !editingHomeButtons { enterHomeButtonEditing() }
+            }
+        )
     }
 
     private struct HomeButtonSpec {
@@ -1865,8 +1948,16 @@ struct VehicleTabView: View {
 
 // MARK: - Tab 3: Profile & Appearance Settings
 
+private enum ProfileToolDestination: Hashable {
+    case recentOperations
+    case batteryHistory
+}
+
 struct ProfileTabView: View {
     @EnvironmentObject var model: AppModel
+    // 用异构 NavigationPath：这两个入口走值驱动懒加载目标页，
+    // 其余入口仍是普通 NavigationLink，两类导航在同一栈里共存。
+    @State private var toolPath = NavigationPath()
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage("chery.colorScheme") private var colorSchemeMode = "system"
     @AppStorage("chery.vehicleControlAuthentication") private var controlAuthentication = true
@@ -1882,7 +1973,7 @@ struct ProfileTabView: View {
 
     var body: some View {
         let theme = StudioTheme(scheme: colorScheme)
-        NavigationStack {
+        NavigationStack(path: $toolPath) {
             ZStack {
                 theme.background.ignoresSafeArea()
 
@@ -2149,9 +2240,7 @@ struct ProfileTabView: View {
 
                             Divider().overlay(theme.divider).padding(.leading, 58)
 
-                            NavigationLink {
-                                RecentOperationsView()
-                            } label: {
+                            NavigationLink(value: ProfileToolDestination.recentOperations) {
                                 StudioNavRow(
                                     icon: "list.bullet.clipboard",
                                     iconBg: Color(red: 0.30, green: 0.72, blue: 0.45),
@@ -2159,13 +2248,13 @@ struct ProfileTabView: View {
                                     subtitle: "控车 · 蓝牙开关锁 · 感应触发 · 刷新",
                                     theme: theme
                                 )
+                                .contentShape(Rectangle())
                             }
+                            .buttonStyle(.plain)
 
                             Divider().overlay(theme.divider).padding(.leading, 58)
 
-                            NavigationLink {
-                                BatteryHistoryView()
-                            } label: {
+                            NavigationLink(value: ProfileToolDestination.batteryHistory) {
                                 StudioNavRow(
                                     icon: "car.batteryblock",
                                     iconBg: Color(red: 0.92, green: 0.62, blue: 0.16),
@@ -2173,7 +2262,9 @@ struct ProfileTabView: View {
                                     subtitle: "电压历史 · 趋势与健康分析（7 天）",
                                     theme: theme
                                 )
+                                .contentShape(Rectangle())
                             }
+                            .buttonStyle(.plain)
 
                             Divider().overlay(theme.divider).padding(.leading, 58)
 
@@ -2242,6 +2333,14 @@ struct ProfileTabView: View {
             }
             .navigationTitle("我的")
             .navigationBarTitleDisplayMode(.inline)
+            .navigationDestination(for: ProfileToolDestination.self) { destination in
+                switch destination {
+                case .recentOperations:
+                    RecentOperationsView()
+                case .batteryHistory:
+                    BatteryHistoryView()
+                }
+            }
             .alert("修改昵称", isPresented: $editingNickname) {
                 TextField("输入车主昵称", text: $nicknameDraft)
                 Button("保存") {

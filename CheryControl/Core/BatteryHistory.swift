@@ -306,7 +306,9 @@ final class BatteryHistory: ObservableObject {
 
     /// 日志导出文本（分享用，格式同蓝牙钥匙感应日志）：带统计与健康提示，方便发出来分析。
     var logExportText: String {
-        pruneExpired()
+        // 导出文本会在页面构建时被 ShareLink 预先求值，不能在这里改 @Published 状态，
+        // 否则视图更新中途变更数据可能把导航顶回去；只按保留期过滤出副本。
+        let samples = samples.filter { $0.date >= Date().addingTimeInterval(-Self.retention) }
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
         let stats = BatteryAnalysis.stats(samples: samples)
@@ -332,7 +334,7 @@ final class BatteryHistory: ObservableObject {
     }
 
     func exportCSV() -> String {
-        pruneExpired()
+        let samples = samples.filter { $0.date >= Date().addingTimeInterval(-Self.retention) }
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
         var lines = ["时间,电压(V)"]

@@ -15,7 +15,9 @@ struct WidgetHelpView: View {
     @State private var standaloneVIN = ""
     @State private var standaloneName = ""
     @State private var standaloneSaved = ""
-    @State private var previewLarge = false
+    // 0 = small 2×2, 1 = medium 4×2, 2 = large 4×4; mirrors the
+    // desktop widget families (systemSmall/Medium/Large).
+    @State private var previewSize = 1
     @State private var confirmReset = false
     @State private var lastSyncedAt: Date?
     @State private var thumbnailCount = 0
@@ -53,13 +55,20 @@ struct WidgetHelpView: View {
         let scale: CGFloat = settings.densityStyle == "compact" ? 0.8 : settings.densityStyle == "roomy" ? 1.2 : 1
         let commands = WidgetCommand.list(from: settings.buttons)
             ?? WidgetCommand.list(from: WidgetDisplaySettings.defaultButtons) ?? []
-        let shown = Array(commands.prefix(previewLarge ? 8 : 4))
-        VStack(alignment: .leading, spacing: 7 * scale) {
+        let previewSmall = previewSize == 0
+        let previewLarge = previewSize == 2
+        // Same capacity and column rules as the desktop widget:
+        // small holds 4 buttons in 2 columns, medium 8, large 14.
+        let shown = Array(commands.prefix(previewSmall ? 4 : previewLarge ? 14 : 8))
+        let columns = previewSmall ? min(2, max(1, shown.count))
+            : previewLarge ? min(4, max(1, shown.count))
+            : shown.count <= 6 ? max(1, shown.count) : 4
+        VStack(alignment: .leading, spacing: (previewSmall ? 5 : 7) * scale) {
             if let car = previewVehicle {
-                HStack(alignment: .top, spacing: 8) {
-                    VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .top, spacing: previewSmall ? 5 : 8) {
+                    VStack(alignment: .leading, spacing: previewSmall ? 2 : 4) {
                         HStack(spacing: 6) {
-                            Text(car.name).font(.system(size: 15, weight: .semibold)).lineLimit(1)
+                            Text(car.name).font(.system(size: previewSmall ? 13 : 15, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.75)
                             if settings.showsRefreshButton {
                                 Spacer(minLength: 0)
                                 Image(systemName: "arrow.clockwise")
@@ -67,44 +76,52 @@ struct WidgetHelpView: View {
                             }
                         }
                         HStack(alignment: .firstTextBaseline, spacing: 5) {
-                            Text(car.range).font(.system(size: previewLarge ? 44 : 34, weight: .bold)).monospacedDigit()
-                            Text("可续航 km").font(.system(size: 11)).foregroundStyle(.secondary)
-                        }
-                        HStack(spacing: 5) {
-                            Text("油量 \(car.fuel)%").font(.system(size: 10, weight: .medium))
-                                .padding(.horizontal, 6).padding(.vertical, 2.5)
-                                .background(Color.gray.opacity(0.15), in: Capsule())
-                            Text(car.locked == true ? "车辆已锁" : car.locked == false ? "未锁车" : "锁状态未知")
-                                .font(.system(size: 10, weight: .medium))
-                                .foregroundStyle(car.locked == false ? Color.red : mint)
-                                .padding(.horizontal, 6).padding(.vertical, 2.5)
-                                .background(Color.gray.opacity(0.15), in: Capsule())
-                            if settings.showsUpdateTime, let at = car.refreshedAt {
-                                Spacer(minLength: 0)
-                                Text("更新 \(at.formatted(date: .omitted, time: .shortened))")
-                                    .font(.system(size: 10).monospacedDigit()).foregroundStyle(.secondary)
-                                    .lineLimit(1).fixedSize()
-                            }
+                            Text(car.range).font(.system(size: previewSmall ? 26 : previewLarge ? 44 : 34, weight: .bold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
+                            Text("可续航 km").font(.system(size: previewSmall ? 9 : 11)).foregroundStyle(.secondary)
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading)
                     if settings.layoutStyle != "minimal" {
                         Image(systemName: "car.side.fill")
-                            .font(.system(size: previewLarge ? 64 : 44))
+                            .font(.system(size: previewSmall ? 30 : previewLarge ? 64 : 44))
                             .foregroundStyle(mint.opacity(0.85))
+                    }
+                }
+                // Mirrors desktop: status + update time on one
+                // full-width row, time pushed far right, status wraps.
+                HStack(spacing: 5) {
+                    if !previewSmall {
+                        Text("油量 \(car.fuel)%").font(.system(size: 10, weight: .medium))
+                            .padding(.horizontal, 6).padding(.vertical, 2.5)
+                            .background(Color.gray.opacity(0.15), in: Capsule())
+                    }
+                    Text(car.locked == true ? "车辆已锁" : car.locked == false ? "未锁车" : "锁状态未知")
+                        .font(.system(size: previewSmall ? 8.8 : 10, weight: .medium))
+                        .lineLimit(2).minimumScaleFactor(0.85)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .foregroundStyle(car.locked == false ? Color.red : mint)
+                        .padding(.horizontal, 6).padding(.vertical, 2.5)
+                        .background(Color.gray.opacity(0.15), in: Capsule())
+                        .layoutPriority(1)
+                    Spacer(minLength: 4)
+                    if settings.showsUpdateTime, let at = car.refreshedAt {
+                        Text("更新 \(at.formatted(date: .omitted, time: .shortened))")
+                            .font(.system(size: previewSmall ? 8.5 : 10).monospacedDigit()).foregroundStyle(.secondary)
+                            .lineLimit(1).fixedSize()
                     }
                 }
                 if settings.showsDivider && !shown.isEmpty { Divider().opacity(0.6) }
                 if !shown.isEmpty {
-                    HStack(spacing: 7) {
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: previewSmall ? 5 : 7), count: columns),
+                              spacing: previewSmall ? 5 : 7) {
                         ForEach(shown, id: \.rawValue) { command in
                             VStack(spacing: 3) {
                                 Image(systemName: command.icon)
-                                    .font(.system(size: 16, weight: .medium)).foregroundStyle(mint)
-                                Text(command.title).font(.system(size: 11, weight: .semibold)).lineLimit(1)
+                                    .font(.system(size: previewSmall ? 13 : 16, weight: .medium)).foregroundStyle(mint)
+                                Text(command.title).font(.system(size: previewSmall ? 9.5 : 11, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.8)
                             }.frame(maxWidth: .infinity)
-                                .padding(.vertical, 8)
+                                .padding(.vertical, previewSmall ? 5 : 8)
                                 .background(dark ? Color.white.opacity(0.08) : Color.white,
-                                            in: RoundedRectangle(cornerRadius: settings.layoutStyle == "cockpit" ? 999 : 14))
+                                            in: RoundedRectangle(cornerRadius: settings.layoutStyle == "cockpit" ? 999 : previewSmall ? 12 : 14))
                         }
                     }
                 }
@@ -113,21 +130,25 @@ struct WidgetHelpView: View {
                 Text("登录并刷新车辆后，这里预览桌面卡片。")
                     .font(.caption).foregroundStyle(.secondary)
             }
-        }.padding(12 * scale)
-            .frame(maxWidth: .infinity, alignment: .leading)
+        }.padding((previewSmall ? 10 : 12) * scale)
+            // Small preview keeps a 2×2-ish narrow card instead of
+            // stretching across the settings list.
+            .frame(maxWidth: previewSmall ? 180 : .infinity, alignment: .leading)
             .foregroundStyle(fg)
             .background(bg.opacity(settings.opacityValue),
                         in: RoundedRectangle(cornerRadius: 20))
             .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(Color.primary.opacity(0.08)))
+            .frame(maxWidth: .infinity, alignment: previewSmall ? .center : .leading)
             .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
     }
 
     var body: some View {
         List {
             Section("卡片预览") {
-                Picker("预览尺寸", selection: $previewLarge) {
-                    Text("中号 4×2").tag(false)
-                    Text("大号 4×4").tag(true)
+                Picker("预览尺寸", selection: $previewSize) {
+                    Text("小号 2×2").tag(0)
+                    Text("中号 4×2").tag(1)
+                    Text("大号 4×4").tag(2)
                 }.pickerStyle(.segmented)
                 widgetPreview
                 Text("预览与桌面共用同一份设置与共享车况快照；在本页改外观与动作槽后自动同步到桌面，无需长按编辑。")
@@ -271,7 +292,7 @@ struct WidgetHelpView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("添加组件") {
-                Text("长按 iPhone 桌面空白处，点编辑 → 添加小组件，搜索“瑞行车控”，添加“共享车况”或“独立控制”。先在 App 登录并刷新车辆列表，共享车况默认显示当前车辆。")
+                Text("长按 iPhone 桌面空白处，点编辑 → 添加小组件，搜索“瑞行车控”，添加“共享车况”或“独立控制”，小号 2×2、中号 4×2、大号 4×4 都可选。先在 App 登录并刷新车辆列表，共享车况默认显示当前车辆。")
                 Text("刷新用于更新云端快照，回执用于查询原指令；二者需自行添加到按钮列表。蓝牙开锁/关锁经后装盒子执行（仅共享车况组件）。旧版已添加的组件若一直占位，删掉重新添加。")
                     .font(.caption).foregroundStyle(.secondary)
             }

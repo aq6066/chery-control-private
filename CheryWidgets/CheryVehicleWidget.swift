@@ -140,6 +140,7 @@ struct VehicleWidgetView: View {
         .containerBackground(background.opacity(entry.settings.opacityValue), for: .widget)
     }
     private func heroView(_ car: WidgetVehicleRecord) -> some View {
+      VStack(alignment: .leading, spacing: small ? 3 : 5) {
         HStack(alignment: .top, spacing: small ? 5 : 8) {
             VStack(alignment: .leading, spacing: small ? 2 : 4) {
                 HStack(spacing: 6) {
@@ -183,23 +184,6 @@ struct VehicleWidgetView: View {
                             }
                         }.frame(height: 3)
                     }
-                    // Update time sits at the right of the status line on
-                    // every size (small included); the in-app toggle
-                    // defaults on (showsUpdateTime), so it shows unless
-                    // explicitly turned off.
-                    HStack(spacing: 5) {
-                        if !small {
-                            capsule(icon: "fuelpump.fill", text: "油量 \(car.fuel)%", tint: .primary)
-                        }
-                        lockCapsule(car).layoutPriority(1)
-                        if entry.settings.showsUpdateTime {
-                            Spacer(minLength: 0)
-                            Text(refreshLabel(car))
-                                .font(.system(size: small ? 8.5 : 10).monospacedDigit())
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1).minimumScaleFactor(0.7).fixedSize()
-                        }
-                    }
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
             if !minimal || hasSticker {
@@ -208,16 +192,37 @@ struct VehicleWidgetView: View {
                            height: small ? 54 : large ? 132 : cockpit ? 88 : 80)
             }
         }
+        if !entry.standalone {
+            // Status and update time share one full-width row: status
+            // keeps priority and wraps instead of truncating, while the
+            // time is pushed to the far right by the spacer.
+            HStack(spacing: 5) {
+                if !small {
+                    capsule(icon: "fuelpump.fill", text: "油量 \(car.fuel)%", tint: .primary)
+                }
+                lockCapsule(car).layoutPriority(1)
+                Spacer(minLength: 4)
+                if entry.settings.showsUpdateTime {
+                    Text(refreshLabel(car))
+                        .font(.system(size: small ? 8.5 : 10).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1).minimumScaleFactor(0.7).fixedSize()
+                }
+            }
+        }
+      }
     }
-    private func capsule(icon: String, text: String, tint: Color, background: Color? = nil) -> some View {
-        // Status capsules stay on one line (e.g. 车辆已锁·已熄火):
-        // slightly smaller type, tightened tracking and single-line
-        // scaling instead of wrapping to a second line.
+    private func capsule(icon: String, text: String, tint: Color, background: Color? = nil, wraps: Bool = false) -> some View {
+        // Short capsules (fuel, VIN) stay on one line with scaling.
+        // The lock/status capsule wraps to a second line instead of
+        // truncating, so the full warning stays readable.
         HStack(spacing: 2) {
             Image(systemName: icon).font(.system(size: small ? 7.5 : 8.5, weight: .semibold))
             Text(text).font(.system(size: small ? 8.8 : 10, weight: .medium))
-                .lineLimit(1).minimumScaleFactor(0.6)
-                .allowsTightening(true).truncationMode(.tail)
+                .lineLimit(wraps ? 2 : 1)
+                .minimumScaleFactor(wraps ? 0.85 : 0.6)
+                .allowsTightening(true)
+                .fixedSize(horizontal: false, vertical: true)
         }.foregroundStyle(tint)
             .padding(.horizontal, 6).padding(.vertical, 2.5)
             .background(background ?? capsuleBackground, in: Capsule())
@@ -237,15 +242,15 @@ struct VehicleWidgetView: View {
             return capsule(icon: "exclamationmark.triangle.fill",
                            text: problems.joined(separator: "、") + engine,
                            tint: .red,
-                           background: Color.red.opacity(colorScheme == .dark ? 0.22 : 0.12))
+                           background: Color.red.opacity(colorScheme == .dark ? 0.22 : 0.12), wraps: true)
         }
         if car.locked == true {
             if car.closureUnknown == true {
-                return capsule(icon: "lock.fill", text: "门窗状态待确认" + engine, tint: .orange)
+                return capsule(icon: "lock.fill", text: "门窗状态待确认" + engine, tint: .orange, wraps: true)
             }
-            return capsule(icon: "lock.fill", text: "车辆已锁" + engine, tint: mint)
+            return capsule(icon: "lock.fill", text: "车辆已锁" + engine, tint: mint, wraps: true)
         }
-        return capsule(icon: "lock.open.fill", text: "锁状态未知" + engine, tint: .secondary)
+        return capsule(icon: "lock.open.fill", text: "锁状态未知" + engine, tint: .secondary, wraps: true)
     }
     @ViewBuilder private func vehicleImage(_ car: WidgetVehicleRecord) -> some View {
         // Priority: configured sticker > home-page custom photo shared via
