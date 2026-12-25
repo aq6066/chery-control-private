@@ -1,6 +1,7 @@
 import CheryVehicleSDK
 import MapKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 // MARK: - Adaptive Studio Theme (Light Porcelain & Dark Obsidian)
 
@@ -184,8 +185,13 @@ struct LoginView: View {
     @State private var imageCode = ""
     @State private var useSMS = false
 
+    private var deviceVerificationStage: Bool {
+        useSMS && model.provider == .zhiyun && model.deviceVerificationRequired
+    }
     private var canSubmit: Bool {
         guard !model.isBusy, phone.count == 11 else { return false }
+        // 设备验证阶段没发设备码前不让提交，防止拿旧登录码去验证。
+        if deviceVerificationStage && !model.deviceCodeRequested { return false }
         return useSMS ? smsCode.count >= 4 : !password.isEmpty
     }
 
@@ -261,14 +267,14 @@ struct LoginView: View {
                             }
 
                             HStack {
-                                TextField("短信验证码", text: $smsCode)
+                                TextField(deviceVerificationStage ? "设备验证码" : "短信验证码", text: $smsCode)
                                     .keyboardType(.numberPad)
                                     .padding(.horizontal, 18)
                                     .padding(.vertical, 15)
 
                                 TimelineView(.periodic(from: .now, by: 1)) { _ in
                                     let remaining = model.smsCooldownSeconds
-                                    Button(remaining > 0 ? "\(remaining)s" : "发送验证码") {
+                                    Button(remaining > 0 ? "\(remaining)s" : (deviceVerificationStage ? "发送设备码" : "发送验证码")) {
                                         Task { await model.requestSMSCode(phone: phone, imageCode: imageCode) }
                                     }
                                     .accessibilityIdentifier("loginSendSMS")
@@ -311,7 +317,7 @@ struct LoginView: View {
                                 if model.isBusy {
                                     ProgressView().tint(theme.isDark ? .black : .white)
                                 } else {
-                                    Text("登录")
+                                    Text(deviceVerificationStage ? "验证本机" : "登录")
                                         .font(.body.weight(.semibold))
                                 }
                                 Spacer()
@@ -352,6 +358,9 @@ struct LoginView: View {
             }
         }
         .onChange(of: phone) { _, _ in model.cancelSMSChallenge() }
+        // 进入/退出设备验证、或新发设备码时清掉输入框，旧码已失效不能复用。
+        .onChange(of: model.deviceVerificationRequired) { _, _ in smsCode = "" }
+        .onChange(of: model.deviceCodeRequested) { _, requested in if requested { smsCode = "" } }
         .onChange(of: useSMS) { _, enabled in
             if !enabled { model.cancelSMSChallenge() }
         }
@@ -457,6 +466,9 @@ struct GarageView: View {
     @State private var closureOperation: String?
     @State private var showLocation = false
     @State private var homeSegment = 0
+    @State private var homeButtons: [HomeControlButton] = HomeControlButtonStore.load()
+    @State private var editingHomeButtons = false
+    @State private var draggingHomeButton: HomeControlButton?
     @State private var lastHandledAlertRequest = 0
     #if BLUETOOTH_KEYS_ENABLED
     @State private var showBluetoothKey = false
@@ -786,59 +798,244 @@ struct GarageView: View {
         .overlay(Capsule().stroke(theme.borderGradient, lineWidth: 1))
     }
 
+    // 首页控车按钮：长按任意按钮进入编辑模式，可删除（左上角减号）、
+    // 拖动排序、点「添加」补回或新增；选择与顺序持久化（HomeControlButtonStore）。
+    // 前四个按钮大卡排布、其余三列网格，排序即决定哪些按钮占大卡位。
+    private func visibleHomeButtons(car: Vehicle) -> [HomeControlButton] {
+        // 尾门/开窗/空调开关按渠道兼容过滤（智云关尾门、QQ 尾门等不显示）；
+        // 其余按钮保持原首页行为，不额外过滤。
+        homeButtons.filter { isHomeButtonAvailable($0, car: car) }
+    }
+
+    private func addableHomeButtons(car: Vehicle) -> [HomeControlButton] {
+        HomeControlButton.allCases.filter { !homeButtons.contains($0) && isHomeButtonAvailable($0, car: car) }
+    }
+
+    private func isHomeButtonAvailable(_ button: HomeControlButton, car: Vehicle) -> Bool {
+        switch button {
+        case .tailgateOpen, .tailgateClose, .windowOpen, .airOn, .airOff:
+            guard let action = button.vehicleAction else { return false }
+            return ControlLibrary.allows("basic:" + action.rawValue, vehicle: car)
+        default:
+            return true
+        }
+    }
+
+    private func persistHomeButtons() {
+        HomeControlButtonStore.save(homeButtons)
+    }
+
     @ViewBuilder
     private func controlSection(car: Vehicle, theme: StudioTheme) -> some View {
+        let visible = visibleHomeButtons(car: car)
+        VStack(spacing: 10) {
+            if editingHomeButtons {
+                HStack(spacing: 12) {
+                    Text("编辑首页按钮").font(.headline).foregroundStyle(theme.primaryText)
+                    Spacer()
+                    Button("恢复默认") {
+                        homeButtons = HomeControlButton.defaultButtons
+                        persistHomeButtons()
+                    }.font(.subheadline)
+                    Button("完成") { editingHomeButtons = false }
+                        .font(.subheadline.weight(.semibold))
+                }
+                Text("拖动排序，点左上角减号删除，点下方添加补回。前四个为大卡。")
+                    .font(.caption).foregroundStyle(theme.secondaryText)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if visible.isEmpty && !editingHomeButtons {
+                Text("首页按钮已删光，长按这里添加")
+                    .font(.subheadline).foregroundStyle(theme.secondaryText)
+                    .frame(maxWidth: .infinity).padding(.vertical, 24)
+                    .background(theme.pillSurface, in: RoundedRectangle(cornerRadius: 20))
+                    .onLongPressGesture(minimumDuration: 0.45) { enterHomeButtonEditing() }
+            }
+            // 前四个大卡（两列），其余网格（三列）
+            let bigButtons = Array(visible.prefix(4))
+            ForEach(Array(stride(from: 0, to: bigButtons.count, by: 2)), id: \.self) { row in
+                HStack(spacing: 10) {
+                    homeButtonCard(bigButtons[row], big: true, car: car, theme: theme)
+                    if row + 1 < bigButtons.count {
+                        homeButtonCard(bigButtons[row + 1], big: true, car: car, theme: theme)
+                    } else {
+                        Color.clear.frame(maxWidth: .infinity)
+                    }
+                }
+            }
+            let gridButtons = Array(visible.dropFirst(4))
+            if !gridButtons.isEmpty {
+                LazyVGrid(columns: gridColumns, spacing: 10) {
+                    ForEach(gridButtons) { button in
+                        homeButtonCard(button, big: false, car: car, theme: theme)
+                    }
+                }
+            }
+            if editingHomeButtons {
+                let addable = addableHomeButtons(car: car)
+                if addable.isEmpty {
+                    Text("可添加的按钮都已在首页").font(.caption).foregroundStyle(theme.secondaryText)
+                } else {
+                    LazyVGrid(columns: gridColumns, spacing: 10) {
+                        ForEach(addable) { button in
+                            Button {
+                                homeButtons.append(button)
+                                persistHomeButtons()
+                            } label: {
+                                VStack(spacing: 8) {
+                                    Image(systemName: "plus.circle.fill").foregroundStyle(Color.green)
+                                    Text(button.title).font(.subheadline.weight(.medium))
+                                        .foregroundStyle(theme.primaryText).lineLimit(1).minimumScaleFactor(0.7)
+                                }
+                                .padding(.vertical, 16).frame(maxWidth: .infinity)
+                                .background(theme.pillSurface, in: RoundedRectangle(cornerRadius: 20))
+                                .overlay(RoundedRectangle(cornerRadius: 20)
+                                    .stroke(Color.green.opacity(0.5), style: StrokeStyle(lineWidth: 1, dash: [5, 4])))
+                            }.buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+        }
+        .animation(.snappy(duration: 0.25), value: homeButtons)
+        .animation(.snappy(duration: 0.25), value: editingHomeButtons)
+    }
+
+    private func enterHomeButtonEditing() {
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        editingHomeButtons = true
+    }
+
+    @ViewBuilder
+    private func homeButtonCard(_ button: HomeControlButton, big: Bool, car: Vehicle, theme: StudioTheme) -> some View {
+        let spec = homeButtonSpec(button, car: car)
+        Group {
+            if big {
+                homeBigCard(title: spec.title, subtitle: spec.subtitle, icon: spec.icon,
+                            tint: spec.tint, theme: theme, loading: spec.loading) {
+                    if !editingHomeButtons { spec.action() }
+                }
+            } else {
+                homeGridCard(title: spec.title, icon: spec.icon, tint: spec.tint,
+                             theme: theme, loading: spec.loading) {
+                    if !editingHomeButtons { spec.action() }
+                }
+            }
+        }
+        .opacity(button.isBluetooth && !boxKey.isConnected && !editingHomeButtons ? 0.65 : 1)
+        .disabled(!editingHomeButtons && !button.isBluetooth && controlsDisabled)
+        .overlay(alignment: .topLeading) {
+            if editingHomeButtons {
+                Button {
+                    homeButtons.removeAll { $0 == button }
+                    persistHomeButtons()
+                } label: {
+                    Image(systemName: "minus.circle.fill")
+                        .font(.title3).foregroundStyle(Color.red)
+                        .background(Circle().fill(Color.white).padding(2))
+                }
+                .buttonStyle(.plain)
+                .offset(x: -6, y: -6)
+                .accessibilityLabel("删除\(button.title)")
+            }
+        }
+        .overlay {
+            if editingHomeButtons {
+                RoundedRectangle(cornerRadius: 20)
+                    .stroke(theme.secondaryText.opacity(0.35), style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
+                    .allowsHitTesting(false)
+            }
+        }
+        .onLongPressGesture(minimumDuration: 0.45) {
+            if !editingHomeButtons { enterHomeButtonEditing() }
+        }
+        .onDrag {
+            guard editingHomeButtons else { return NSItemProvider() }
+            draggingHomeButton = button
+            return NSItemProvider(object: button.rawValue as NSString)
+        }
+        .onDrop(of: [UTType.text], isTargeted: nil) { _ in
+            guard editingHomeButtons, let source = draggingHomeButton, source != button,
+                  let from = homeButtons.firstIndex(of: source),
+                  let to = homeButtons.firstIndex(of: button) else { return false }
+            homeButtons.move(fromOffsets: IndexSet(integer: from),
+                             toOffset: to > from ? to + 1 : to)
+            draggingHomeButton = nil
+            persistHomeButtons()
+            return true
+        }
+    }
+
+    private struct HomeButtonSpec {
+        let title: String
+        let subtitle: String
+        let icon: String
+        let tint: Color
+        let loading: Bool
+        let action: () -> Void
+    }
+
+    private func homeButtonSpec(_ button: HomeControlButton, car: Vehicle) -> HomeButtonSpec {
         let isLocked = model.snapshot.isLocked
         let running = model.snapshot.isEngineRunning == true
-        VStack(spacing: 10) {
-            HStack(spacing: 10) {
-                homeBigCard(title: isLocked == true ? "远程解锁" : "远程上锁",
-                            subtitle: isLocked == true ? "当前已上锁" : "当前未上锁",
-                            icon: isLocked == true ? "lock.fill" : "lock.open.fill",
-                            tint: .green, theme: theme,
-                            loading: model.activeAction == .lock || model.activeAction == .unlock) {
-                    trigger(isLocked == true ? .unlock : .lock)
-                }
-                homeBigCard(title: running ? "远程熄火" : "远程启动",
-                            subtitle: running ? "发动机运行中" : "远程预热 / 供电",
-                            icon: "power", tint: .blue, theme: theme,
-                            loading: model.activeAction == .engineStart || model.activeAction == .engineStop) {
-                    trigger(running ? .engineStop : .engineStart)
-                }
+        switch button {
+        case .remoteLockToggle:
+            return HomeButtonSpec(title: isLocked == true ? "远程解锁" : "远程上锁",
+                                  subtitle: isLocked == true ? "当前已上锁" : "当前未上锁",
+                                  icon: isLocked == true ? "lock.fill" : "lock.open.fill",
+                                  tint: .green,
+                                  loading: model.activeAction == .lock || model.activeAction == .unlock) {
+                trigger(isLocked == true ? .unlock : .lock)
             }
-            .disabled(controlsDisabled)
-            // 盒子控制（蓝牙直连，手动不受感应判定限制；与远程控车分开，不随远程忙碌禁用）
-            HStack(spacing: 10) {
-                homeBigCard(title: "蓝牙开锁",
-                            subtitle: boxKey.isConnected ? "盒子已连接" : "盒子未连接",
-                            icon: "lock.open.fill", tint: .purple, theme: theme,
-                            loading: false) {
-                    boxManual(.unlock)
-                }
-                .opacity(boxKey.isConnected ? 1 : 0.65)
-                homeBigCard(title: "蓝牙关锁",
-                            subtitle: boxKey.isConnected ? "盒子已连接" : "盒子未连接",
-                            icon: "lock.fill", tint: .purple, theme: theme,
-                            loading: false) {
-                    boxManual(.lock)
-                }
-                .opacity(boxKey.isConnected ? 1 : 0.65)
+        case .remoteEngineToggle:
+            return HomeButtonSpec(title: running ? "远程熄火" : "远程启动",
+                                  subtitle: running ? "发动机运行中" : "远程预热 / 供电",
+                                  icon: "power", tint: .blue,
+                                  loading: model.activeAction == .engineStart || model.activeAction == .engineStop) {
+                trigger(running ? .engineStop : .engineStart)
             }
-            LazyVGrid(columns: gridColumns, spacing: 10) {
-                homeGridCard(title: "空调调温", icon: "thermometer.snowflake", tint: .cyan, theme: theme) { showClimate = true }
-                homeGridCard(title: "车窗通风", icon: "wind", tint: .teal, theme: theme,
-                             loading: model.activeAction == .windowVent) { trigger(.windowVent) }
-                homeGridCard(title: "一键关窗", icon: "arrow.up.to.line", tint: .blue, theme: theme,
-                             loading: model.activeAction == .windowClose) { trigger(.windowClose) }
-                homeGridCard(title: "闪灯鸣笛", icon: "speaker.wave.3.fill", tint: .indigo, theme: theme,
-                             loading: model.activeAction == .findCar) { trigger(.findCar) }
-                let permissions = model.permissions(for: car)
-                if permissions.allows("basic:tailgateOpen", vehicle: car) || permissions.allows("basic:tailgateClose", vehicle: car) {
-                    homeGridCard(title: "打开尾门", icon: "car.rear", tint: .orange, theme: theme) { closureOperation = "tailgate" }
-                }
-                homeGridCard(title: "车辆位置", icon: "location.fill", tint: .green, theme: theme) { showLocation = true }
+        case .bluetoothUnlock:
+            return HomeButtonSpec(title: "蓝牙开锁",
+                                  subtitle: boxKey.isConnected ? "盒子已连接" : "盒子未连接",
+                                  icon: "lock.open.fill", tint: .purple, loading: false) {
+                boxManual(.unlock)
             }
-            .disabled(controlsDisabled)
+        case .bluetoothLock:
+            return HomeButtonSpec(title: "蓝牙关锁",
+                                  subtitle: boxKey.isConnected ? "盒子已连接" : "盒子未连接",
+                                  icon: "lock.fill", tint: .purple, loading: false) {
+                boxManual(.lock)
+            }
+        case .climate:
+            return HomeButtonSpec(title: "空调调温", subtitle: "", icon: "thermometer.snowflake",
+                                  tint: .cyan, loading: false) { showClimate = true }
+        case .windowVent:
+            return HomeButtonSpec(title: "车窗通风", subtitle: "", icon: "wind", tint: .teal,
+                                  loading: model.activeAction == .windowVent) { trigger(.windowVent) }
+        case .windowClose:
+            return HomeButtonSpec(title: "一键关窗", subtitle: "", icon: "arrow.up.to.line", tint: .blue,
+                                  loading: model.activeAction == .windowClose) { trigger(.windowClose) }
+        case .windowOpen:
+            return HomeButtonSpec(title: "一键开窗", subtitle: "", icon: "arrow.down.to.line", tint: .blue,
+                                  loading: model.activeAction == .windowOpen) { trigger(.windowOpen) }
+        case .findCar:
+            return HomeButtonSpec(title: "闪灯鸣笛", subtitle: "", icon: "speaker.wave.3.fill", tint: .indigo,
+                                  loading: model.activeAction == .findCar) { trigger(.findCar) }
+        case .tailgateOpen:
+            return HomeButtonSpec(title: "远程打开尾门", subtitle: "", icon: "car.rear", tint: .orange,
+                                  loading: model.activeAction == .tailgateOpen) { trigger(.tailgateOpen) }
+        case .tailgateClose:
+            return HomeButtonSpec(title: "远程关闭尾门", subtitle: "", icon: "car.rear", tint: .orange,
+                                  loading: model.activeAction == .tailgateClose) { trigger(.tailgateClose) }
+        case .airOn:
+            return HomeButtonSpec(title: "开启空调", subtitle: "", icon: "fan.fill", tint: .cyan,
+                                  loading: model.activeAction == .airOn) { trigger(.airOn) }
+        case .airOff:
+            return HomeButtonSpec(title: "关闭空调", subtitle: "", icon: "fan.fill", tint: .gray,
+                                  loading: model.activeAction == .airOff) { trigger(.airOff) }
+        case .location:
+            return HomeButtonSpec(title: "车辆位置", subtitle: "", icon: "location.fill", tint: .green,
+                                  loading: false) { showLocation = true }
         }
     }
 
@@ -1212,7 +1409,7 @@ struct GarageView: View {
             }
 
             Button {
-                Task { await model.refresh() }
+                Task { await model.refresh(recordHistory: true) }
             } label: {
                 Image(systemName: "arrow.clockwise")
                     .font(.system(size: 14, weight: .medium))
@@ -1228,7 +1425,7 @@ struct GarageView: View {
 
     private func trigger(_ action: VehicleAction, skipConfirm: Bool = false) {
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-        if model.confirmAllActions && !skipConfirm {
+        if (model.confirmAllActions || action == .tailgateOpen) && !skipConfirm {  // 远程开尾门必确认防误触
             pendingConfirm = action
         } else {
             Task { await model.perform(action, airTemp: model.airTemperature) }
@@ -1946,6 +2143,34 @@ struct ProfileTabView: View {
                                     iconBg: Color(red: 0.20, green: 0.65, blue: 0.85),
                                     title: "蓝牙钥匙感应日志",
                                     subtitle: "查看感应开锁 / 上锁记录与导出日志",
+                                    theme: theme
+                                )
+                            }
+
+                            Divider().overlay(theme.divider).padding(.leading, 58)
+
+                            NavigationLink {
+                                RecentOperationsView()
+                            } label: {
+                                StudioNavRow(
+                                    icon: "list.bullet.clipboard",
+                                    iconBg: Color(red: 0.30, green: 0.72, blue: 0.45),
+                                    title: "最近操作记录",
+                                    subtitle: "控车 · 蓝牙开关锁 · 感应触发 · 刷新",
+                                    theme: theme
+                                )
+                            }
+
+                            Divider().overlay(theme.divider).padding(.leading, 58)
+
+                            NavigationLink {
+                                BatteryHistoryView()
+                            } label: {
+                                StudioNavRow(
+                                    icon: "car.batteryblock",
+                                    iconBg: Color(red: 0.92, green: 0.62, blue: 0.16),
+                                    title: "电瓶健康",
+                                    subtitle: "电压历史 · 趋势与健康分析（7 天）",
                                     theme: theme
                                 )
                             }

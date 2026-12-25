@@ -17,6 +17,7 @@ import WidgetKit
             }
             let previous = Dictionary(uniqueKeysWithValues: cache.vehicles.map { ($0.id, $0) })
             cache.loggedIn = true; cache.message = "请在 App 里刷新车辆列表"
+            cache.lastSyncedAt = Date()
             cache.currentVehicleID = selected?.controlID
             cache.vehicles = vehicles.filter(\.supportsRemoteControl).map { car in
                 var record = previous[car.controlID] ?? WidgetVehicleRecord(id: car.controlID, name: car.name, platform: car.platform)
@@ -50,6 +51,7 @@ import WidgetKit
         }
         WidgetCenter.shared.reloadTimelines(ofKind: WidgetStore.kind)
         WidgetCenter.shared.reloadTimelines(ofKind: WidgetStore.standaloneKind)
+        WidgetCenter.shared.reloadTimelines(ofKind: WidgetStore.lockScreenKind)
     }
     private static func widgetPNG(_ image: UIImage) -> Data? {
         let maxWidth: CGFloat = 720
@@ -65,9 +67,11 @@ import WidgetKit
         WidgetStore().update { cache in
             guard cache.loggedIn, let index = cache.vehicles.firstIndex(where: { $0.id == car.controlID }) else { return }
             apply(state, to: &cache.vehicles[index])
+            cache.lastSyncedAt = Date()
         }
         WidgetCenter.shared.reloadTimelines(ofKind: WidgetStore.kind)
         WidgetCenter.shared.reloadTimelines(ofKind: WidgetStore.standaloneKind)
+        WidgetCenter.shared.reloadTimelines(ofKind: WidgetStore.lockScreenKind)
     }
     private static func apply(_ state: VehicleSnapshot, to record: inout WidgetVehicleRecord) {
         record.range = state.rangeKm; record.fuel = state.fuelPercent
@@ -78,6 +82,9 @@ import WidgetKit
         let closure = VehicleClosureStatus(snapshot: state)
         record.unclosedDetail = closure.unclosedDetail.isEmpty ? nil : closure.unclosedDetail
         record.closureUnknown = closure.hasUnknown
+        // Battery voltage for the lock-screen widget (box-measured).
+        record.batteryVoltage = AftermarketBoxKeyService.shared.batteryVoltage
+        record.batteryVoltageUpdatedAt = AftermarketBoxKeyService.shared.batteryVoltageUpdatedAt
     }
 }
 
@@ -94,6 +101,7 @@ import WidgetKit
         }
         WidgetCenter.shared.reloadTimelines(ofKind: WidgetStore.kind)
         WidgetCenter.shared.reloadTimelines(ofKind: WidgetStore.standaloneKind)
+        WidgetCenter.shared.reloadTimelines(ofKind: WidgetStore.lockScreenKind)
     }
 }
 

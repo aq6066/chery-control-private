@@ -34,7 +34,7 @@ public struct VehiclePermissionProfile: Equatable, Sendable {
         case "zhiyun:electricTailgateOpen": return tailgateOpen == true
         case "zhiyun:electricTailgateClose": return tailgateClose == true
         case "zhiyun:sunroofOpen", "zhiyun:sunroofVent", "zhiyun:sunroofClose": return sunroof == true
-        case "basic:tailgateOpen": return vehicle.isZhiyun ? tailgateOpen == true || trunkUnlock == true : tailgateOpen != false
+        case "basic:tailgateOpen": return tailgateOpen != false || trunkUnlock == true  // 权限未返回时入口保留，智云发送前服务端校验电动尾门/后备箱解锁权限
         case "basic:tailgateClose": return vehicle.isZhiyun ? tailgateClose == true : tailgateClose != false
         case "tailgate": return tailgateOpen != false || tailgateClose != false
         case "sunroof": return sunroof != false

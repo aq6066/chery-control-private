@@ -19,9 +19,11 @@ final class VehiclePermissionProfileTests: XCTestCase {
     }
     func testMissingPermissionsDoNotExposeZhiyunControls() throws {
         let vehicle = try car()
-        for action in ["zhiyun:trunkUnlock", "zhiyun:electricTailgateOpen", "zhiyun:electricTailgateClose", "zhiyun:sunroofOpen", "basic:tailgateOpen", "basic:tailgateClose"] {
+        for action in ["zhiyun:trunkUnlock", "zhiyun:electricTailgateOpen", "zhiyun:electricTailgateClose", "zhiyun:sunroofOpen", "basic:tailgateClose"] {
             XCTAssertFalse(VehiclePermissionProfile().allows(action, vehicle: vehicle), action)
         }
+        // 远程开尾门入口在权限未返回时保留，发送前由智云服务层校验服务端权限。
+        XCTAssertTrue(VehiclePermissionProfile().allows("basic:tailgateOpen", vehicle: vehicle))
     }
     func testUnlockDoesNotGrantPoweredTailgate() throws {
         let vehicle = try car()
@@ -37,6 +39,20 @@ final class VehiclePermissionProfileTests: XCTestCase {
         XCTAssertTrue(profile.allows("zhiyun:electricTailgateOpen", vehicle: vehicle))
         XCTAssertFalse(profile.allows("zhiyun:electricTailgateClose", vehicle: vehicle))
         XCTAssertFalse(profile.allows("zhiyun:trunkUnlock", vehicle: vehicle))
+    }
+    func testRemoteTailgateOpenChannelCompatibility() throws {
+        // 智云：开尾门放行（服务层按权限选电动开尾门/后备箱解锁），关尾门不开放。
+        XCTAssertTrue(ControlLibrary.allows("basic:tailgateOpen", vehicle: try car()))
+        XCTAssertFalse(ControlLibrary.allows("basic:tailgateClose", vehicle: try car()))
+        // 奇瑞 NTSP/DTSP/STSP 与捷途 STSP：controlTailgate / tailgate controlType=1 真实下发。
+        for platform in ["0", "1", "2", "jetour"] {
+            XCTAssertTrue(ControlLibrary.allows("basic:tailgateOpen", vehicle: try car(platform: platform)), platform)
+        }
+        // QQ 无尾门动作、捷途 NTSP 只读：入口隐藏。
+        XCTAssertFalse(ControlLibrary.allows("basic:tailgateOpen", vehicle: try car(platform: "qq")))
+        XCTAssertFalse(ControlLibrary.allows("basic:tailgateOpen", vehicle: try car(platform: "jetour_ntsp")))
+        // 全部功能分类：车门与车窗。
+        XCTAssertEqual(ControlCategory.category(for: "basic:tailgateOpen"), .body)
     }
     func testHybridAndElectricHomePreferClimateButKeepHybridEngineCapability() throws {
         XCTAssertTrue(try car("hybrid").prefersClimateHomeControl)

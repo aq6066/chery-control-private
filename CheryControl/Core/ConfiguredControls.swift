@@ -66,7 +66,10 @@ public enum ControlLibrary {
             return QQControlPolicy.actions.contains(basic)
         }
         if action.hasPrefix("basic:"), let basic = VehicleAction(rawValue: String(action.dropFirst(6))) {
-            return vehicle.supportsRemoteControl && !(vehicle.isPureElectric && [.engineStart, .engineStop].contains(basic)) && !(vehicle.isZhiyun && [.tailgateOpen, .tailgateClose].contains(basic))
+            // 智云远程开尾门走 ZhiyunVehicleService.submit：有电动尾门权限发电动开尾门，
+            // 否则后备箱解锁，发送前服务端权限校验；关尾门智云不开放。QQ 由上方策略排除，
+            // 捷途 NTSP 只读（supportsRemoteControl=false）同样排除。
+            return vehicle.supportsRemoteControl && !(vehicle.isPureElectric && [.engineStart, .engineStop].contains(basic)) && !(vehicle.isZhiyun && basic == .tailgateClose)
         }
         if vehicle.isZhiyun { return ["zhiyun:sunroofOpen", "zhiyun:sunroofVent", "zhiyun:sunroofClose", "zhiyun:trunkUnlock", "zhiyun:electricTailgateOpen", "zhiyun:electricTailgateClose"].contains(action) }
         return !(vehicle.isPureElectric && action == "engine") && ControlCatalog.definitions[action] != nil && (vehicle.isNTSP || (vehicle.isDTSP && dtspActions.contains(action)) || (vehicle.isSTSP && stspActions.contains(action)))

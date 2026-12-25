@@ -10,6 +10,7 @@ struct VehicleWidgetEntry: TimelineEntry {
     var buttons: [WidgetCommand] = [.bluetoothUnlock, .bluetoothLock, .lock, .windowClose, .airOn, .findCar]
     var sticker: WidgetSticker = .none
     var stickerCode = ""
+    var settings = WidgetDisplaySettings()
 }
 // StaticConfiguration + plain TimelineProvider: no configuration intent
 // for WidgetKit to resolve, so the widget renders under signing profiles
@@ -34,13 +35,30 @@ struct VehicleWidgetProvider: TimelineProvider {
             buttons: WidgetCommand.list(from: settings.buttons)
                 ?? WidgetCommand.list(from: WidgetDisplaySettings.defaultButtons) ?? [],
             sticker: WidgetSticker(rawValue: settings.sticker ?? "") ?? .none,
-            stickerCode: settings.stickerCode ?? "")
+            stickerCode: settings.stickerCode ?? "", settings: settings)
     }
 }
 struct VehicleWidgetView: View {
     @Environment(\.widgetFamily) private var family
-    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorScheme) private var systemScheme
     let entry: VehicleWidgetEntry
+    // In-app theme setting wins over the system appearance.
+    private var colorScheme: ColorScheme {
+        switch entry.settings.themeStyle {
+        case "light": return .light
+        case "dark": return .dark
+        default: return systemScheme
+        }
+    }
+    private var densityScale: CGFloat {
+        switch entry.settings.densityStyle {
+        case "compact": return 0.8
+        case "roomy": return 1.2
+        default: return 1
+        }
+    }
+    private var minimal: Bool { entry.settings.layoutStyle == "minimal" }
+    private var cockpit: Bool { entry.settings.layoutStyle == "cockpit" }
     // Tank-style layout in the chosen light, minimal palette: model and
     // update time top-left, a large range figure with status capsules,
     // the studio car image on the right, configurable buttons along the
@@ -71,9 +89,12 @@ struct VehicleWidgetView: View {
     private var hasSticker: Bool { entry.sticker != .none }
     var body: some View {
         GeometryReader { geometry in
-            VStack(alignment: .leading, spacing: small ? 5 : 7) {
+            VStack(alignment: .leading, spacing: CGFloat(small ? 5 : 7) * densityScale) {
                 if let car = entry.vehicle {
                     heroView(car)
+                    if entry.settings.showsDivider && !shown.isEmpty {
+                        Divider().opacity(0.6)
+                    }
                     if shown.isEmpty {
                         Text("在 App「我的 → 桌面小组件」里自选按钮和顺序")
                             .font(.caption2).foregroundStyle(.secondary)
@@ -113,9 +134,10 @@ struct VehicleWidgetView: View {
                         .font(.caption).foregroundStyle(.secondary)
                     Spacer()
                 }
-            }.padding(small ? 10 : 12)
+            }.padding(CGFloat(small ? 10 : 12) * densityScale)
                 .frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
-        }.containerBackground(background, for: .widget)
+        }.environment(\.colorScheme, colorScheme)
+        .containerBackground(background.opacity(entry.settings.opacityValue), for: .widget)
     }
     private func heroView(_ car: WidgetVehicleRecord) -> some View {
         HStack(alignment: .top, spacing: small ? 5 : 8) {
@@ -124,10 +146,15 @@ struct VehicleWidgetView: View {
                     Text(car.name)
                         .font(.system(size: small ? 13 : 15, weight: .semibold))
                         .lineLimit(1).minimumScaleFactor(0.75).privacySensitive()
-                    if !entry.standalone && !small {
-                        Text(refreshLabel(car))
-                            .font(.system(size: 10).monospacedDigit())
-                            .foregroundStyle(.secondary).lineLimit(1).fixedSize()
+                    if !entry.standalone && entry.settings.showsRefreshButton {
+                        Spacer(minLength: 0)
+                        Button(intent: WidgetRefreshIntent(vehicleID: car.id)) {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(mint)
+                                .padding(5)
+                                .background(capsuleBackground, in: Circle())
+                        }.buttonStyle(.plain).accessibilityLabel("刷新车况")
                     }
                 }
                 if entry.standalone {
@@ -147,7 +174,7 @@ struct VehicleWidgetView: View {
                             Text("km").font(.system(size: small ? 10 : 13, weight: .semibold))
                         }.foregroundStyle(.secondary)
                     }
-                    if let fuel = Int(car.fuel) {
+                    if !minimal, let fuel = Int(car.fuel) {
                         GeometryReader { bar in
                             ZStack(alignment: .leading) {
                                 Capsule().fill(capsuleBackground)
@@ -156,19 +183,30 @@ struct VehicleWidgetView: View {
                             }
                         }.frame(height: 3)
                     }
-                    if small {
-                        lockCapsule(car)
-                    } else {
-                        HStack(spacing: 5) {
+                    // Update time sits at the right of the status line on
+                    // every size (small included); the in-app toggle
+                    // defaults on (showsUpdateTime), so it shows unless
+                    // explicitly turned off.
+                    HStack(spacing: 5) {
+                        if !small {
                             capsule(icon: "fuelpump.fill", text: "油量 \(car.fuel)%", tint: .primary)
-                            lockCapsule(car).layoutPriority(1)
+                        }
+                        lockCapsule(car).layoutPriority(1)
+                        if entry.settings.showsUpdateTime {
+                            Spacer(minLength: 0)
+                            Text(refreshLabel(car))
+                                .font(.system(size: small ? 8.5 : 10).monospacedDigit())
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1).minimumScaleFactor(0.7).fixedSize()
                         }
                     }
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
-            vehicleImage(car)
-                .frame(width: small ? 48 : large ? 184 : 132,
-                       height: small ? 54 : large ? 132 : 80)
+            if !minimal || hasSticker {
+                vehicleImage(car)
+                    .frame(width: small ? 48 : large ? 184 : cockpit ? 148 : 132,
+                           height: small ? 54 : large ? 132 : cockpit ? 88 : 80)
+            }
         }
     }
     private func capsule(icon: String, text: String, tint: Color, background: Color? = nil) -> some View {
@@ -306,8 +344,8 @@ struct VehicleWidgetView: View {
         }.buttonStyle(.plain).foregroundStyle(.primary)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(buttonBackground,
-                        in: RoundedRectangle(cornerRadius: small ? 12 : 14))
-            .overlay(RoundedRectangle(cornerRadius: small ? 12 : 14)
+                        in: RoundedRectangle(cornerRadius: cockpit ? 999 : small ? 12 : 14))
+            .overlay(RoundedRectangle(cornerRadius: cockpit ? 999 : small ? 12 : 14)
                         .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1))
             .accessibilityLabel(command.title)
     }
@@ -377,7 +415,7 @@ struct StandaloneVehicleWidgetProvider: TimelineProvider {
                 ?? WidgetCommand.list(from: WidgetDisplaySettings.defaultStandaloneButtons) ?? [])
                 .filter { $0 != .bluetoothUnlock && $0 != .bluetoothLock },
             sticker: WidgetSticker(rawValue: settings.standaloneSticker ?? "") ?? .none,
-            stickerCode: settings.standaloneStickerCode ?? "")
+            stickerCode: settings.standaloneStickerCode ?? "", settings: settings)
     }
 }
 struct CheryStandaloneVehicleWidget: Widget {
@@ -390,9 +428,140 @@ struct CheryStandaloneVehicleWidget: Widget {
             .contentMarginsDisabled()
     }
 }
+
+// Lock-screen (accessory) widget, own implementation. The circular
+// one-slot form is the primary/recommended layout; rectangular and
+// inline remain available. All show lock state, range and 12V battery
+// voltage from the same shared cache as the home-screen widget.
+// StaticConfiguration like the others (LCSign-safe); tapping opens
+// the app (no widgetURL scheme needed for the default behaviour).
+struct LockScreenWidgetView: View {
+    @Environment(\.widgetFamily) private var family
+    let entry: VehicleWidgetEntry
+    private var car: WidgetVehicleRecord? { entry.vehicle }
+    private var lockText: String {
+        guard let car else { return "未登录" }
+        let engine = car.engineRunning.map { $0 ? "·发动中" : "·已熄火" } ?? ""
+        if car.locked == false { return "未锁车" + engine }
+        if let detail = car.unclosedDetail, !detail.isEmpty { return detail + engine }
+        if car.locked == true {
+            return (car.closureUnknown == true ? "门窗待确认" : "车辆已锁") + engine
+        }
+        return "锁状态未知" + engine
+    }
+    private var lockIcon: String {
+        guard let car else { return "car.side.fill" }
+        if car.locked == false || !(car.unclosedDetail ?? "").isEmpty {
+            return "exclamationmark.triangle.fill"
+        }
+        return car.locked == true ? "lock.fill" : "lock.open.fill"
+    }
+    private var batteryText: String? {
+        car?.batteryVoltage.map { String(format: "%.1fV", $0) }
+    }
+    private var rangeValue: Double? {
+        car.flatMap { Double($0.range) }
+    }
+    private var fuelValue: Double? {
+        car.flatMap { Double($0.fuel) }
+    }
+    /// Ring fill: fuel percentage when reported, otherwise range
+    /// against a 600 km full-tank reference, clamped to the ring.
+    private var ringProgress: Double {
+        if let fuelValue { return min(max(fuelValue / 100, 0), 1) }
+        if let rangeValue { return min(max(rangeValue / 600, 0), 1) }
+        return 0
+    }
+    private var closureText: String {
+        guard let car else { return "打开 App 登录" }
+        if let detail = car.unclosedDetail, !detail.isEmpty { return detail }
+        return car.closureUnknown == true ? "门窗待确认" : "车窗已关"
+    }
+    private var rectangularStatusText: String {
+        guard let car else { return "未登录" }
+        let lock = car.locked == true ? "已锁" : (car.locked == false ? "未锁车" : "锁状态未知")
+        let engine = car.engineRunning == true ? " · 发动中" : ""
+        return "\(lock) · \(closureText)\(engine)"
+    }
+    var body: some View {
+        Group {
+            switch family {
+            case .accessoryInline:
+                Label(inlineText, systemImage: lockIcon)
+            case .accessoryCircular:
+                circular
+            default:
+                rectangular
+            }
+        }
+        .privacySensitive()
+        .containerBackground(.clear, for: .widget)
+    }
+    private var inlineText: String {
+        guard let car else { return "瑞行车控 · 打开 App 登录" }
+        var parts = [lockText, "\(car.range)km"]
+        if let batteryText { parts.append(batteryText) }
+        return parts.joined(separator: " · ")
+    }
+    // Primary one-slot layout (reference style): a range progress
+    // ring around the lock-state icon and range, e.g. "240 km".
+    private var circular: some View {
+        ZStack {
+            AccessoryWidgetBackground()
+            Circle()
+                .stroke(.secondary.opacity(0.3), lineWidth: 4)
+                .padding(2)
+            Circle()
+                .trim(from: 0, to: ringProgress)
+                .stroke(.primary, style: StrokeStyle(lineWidth: 4, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+                .padding(2)
+            VStack(spacing: 0) {
+                Image(systemName: lockIcon).font(.system(size: 10, weight: .semibold))
+                Text(car.map { "\($0.range)" } ?? "—")
+                    .font(.system(size: 16, weight: .bold)).monospacedDigit()
+                    .lineLimit(1).minimumScaleFactor(0.65)
+                Text("km").font(.system(size: 8.5)).monospacedDigit()
+            }
+            .padding(.horizontal, 6)
+        }
+        .widgetAccentable()
+        .accessibilityLabel(car.map { "\(lockText)，续航 \($0.range) 公里" } ?? "瑞行车控，未登录")
+    }
+    private var rectangular: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 4) {
+                Image(systemName: lockIcon).font(.system(size: 12, weight: .semibold))
+                Text(car?.name ?? "瑞行车控").font(.headline).lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+            Text(detailText).font(.subheadline).monospacedDigit()
+                .lineLimit(1).minimumScaleFactor(0.8)
+            Text(rectangularStatusText).font(.caption).foregroundStyle(.secondary)
+                .lineLimit(1).minimumScaleFactor(0.75)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .widgetAccentable()
+    }
+    private var detailText: String {
+        guard let car else { return "打开 App 登录后显示车况" }
+        return "续航 \(car.range) km · 油量 \(car.fuel)%"
+    }
+}
+struct CheryLockScreenWidget: Widget {
+    var body: some WidgetConfiguration {
+        StaticConfiguration(kind: WidgetStore.lockScreenKind, provider: VehicleWidgetProvider()) { entry in
+            LockScreenWidgetView(entry: entry)
+        }.configurationDisplayName("瑞行车控 · 锁屏一格")
+            .description("推荐圆形一格：续航环形进度加锁状态与续航公里数，点按打开 App；矩形显示车型、续航、油量与已锁/车窗状态，也可改行内。车辆跟随 App「我的 → 桌面小组件」设置，默认当前车辆。")
+            .supportedFamilies([.accessoryCircular, .accessoryInline, .accessoryRectangular])
+    }
+}
+
 @main struct CheryWidgetBundle: WidgetBundle {
     var body: some Widget {
         CheryStandaloneVehicleWidget()
         CheryVehicleWidget()
+        CheryLockScreenWidget()
     }
 }

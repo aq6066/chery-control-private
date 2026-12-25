@@ -51,6 +51,15 @@ final class AppModel: ObservableObject {
     }
     @Published private(set) var provider: VehicleProvider = .chery
     @Published private(set) var deviceVerificationRequired = false
+    /// 智云设备验证分两步：先发设备码（107），再用设备码验证（108）。
+    /// 未发设备码前不允许提交，避免拿已失效的旧登录码去验证。
+    @Published private(set) var deviceCodeRequested = false
+    private var deviceVerificationPhone: String?
+    private func setDeviceVerificationRequired(phone: String?) {
+        deviceVerificationRequired = phone != nil
+        deviceCodeRequested = false
+        deviceVerificationPhone = phone
+    }
     private var service: (any VehicleServing)?
     private var demoSnapshots: [String: VehicleSnapshot] = [:]
     private var temperatures: [String: Int] = [:]
@@ -297,7 +306,7 @@ final class AppModel: ObservableObject {
             service = nextService; provider = next
             UserDefaults.standard.set(next.rawValue, forKey: "chery.activeProvider")
             loggedIn = false; isDemo = false; vehicles = []; selected = nil; snapshot = .empty
-            banner = .idle; deviceVerificationRequired = false; smsHint = nil; qqImageBase64 = nil; qqImagePhone = nil
+            banner = .idle; setDeviceVerificationRequired(phone: nil); smsHint = nil; qqImageBase64 = nil; qqImagePhone = nil
             temperatures = [:]; durations = [:]; airTemperature = 24; airMinutes = 10
             loggedIn = try await nextService.restore()
             await restorePendingBanner()
@@ -326,7 +335,7 @@ final class AppModel: ObservableObject {
         return min(60, max(0, Int(ceil(until.timeIntervalSinceNow))))
     }
     func clearSMSHint() { smsHint = nil }
-    func resetSMSIdentity() { smsHint = nil; deviceVerificationRequired = false; qqImageBase64 = nil; qqImagePhone = nil }
+    func resetSMSIdentity() { smsHint = nil; setDeviceVerificationRequired(phone: nil); qqImageBase64 = nil; qqImagePhone = nil }
     func requestQQImage(phone: String) async {
         guard provider == .qq, !isBusy, let service, phone.range(of: "^[0-9]{11}$", options: .regularExpression) != nil else { return }
         isBusy = true; defer { isBusy = false }
@@ -402,13 +411,22 @@ final class AppModel: ObservableObject {
                 _ = try await service.sendSMSCode(phone: phone, slider: slider)
                 smsHint = "验证码请求已受理，请查收短信。"
             } else if provider == .zhiyun && deviceVerificationRequired {
+                // 换了手机号就按新号码重新走设备验证，不沿用旧号码的进度。
+                if deviceVerificationPhone != phone { setDeviceVerificationRequired(phone: phone) }
                 try await service.sendDeviceCode(phone: phone)
-                smsHint = "设备验证短信已请求，请输入设备验证码。"
+                deviceCodeRequested = true
+                smsHint = "第 2 步：设备验证码已发送，填入新收到的设备验证码后点「验证本机」。旧登录码不要再填。"
             } else {
                 _ = try await service.sendSMSCode(phone: phone, slideVerifyParam: provider == .qq ? .object(["imageCode": .string(imageCode)]) : .null)
                 smsHint = "验证码请求已受理，请查收短信。"
             }
         } catch {
+            if provider == .zhiyun, case ZhiyunError.service(let code, _) = error, code == "0843" {
+                setDeviceVerificationRequired(phone: phone)
+                setSMSCooldown(nil)
+                smsHint = "需要验证本机：第 1 步点「发送设备码」，收到后填入并点「验证本机」；验证通过后再重新获取登录码。"
+                return
+            }
             if provider == .chery, slider == nil, SMSRequestFailurePolicy.requiresSlider(for: error) {
                 // The first request was explicitly rejected, not accepted or timed out.
                 // Permit exactly this user-initiated verification continuation; no retry loop.
@@ -447,13 +465,24 @@ final class AppModel: ObservableObject {
               code.utf16.count >= 4, !code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             alertMessage = "请输入 11 位手机号和收到的短信验证码（至少 4 个字符）"; return
         }
+        if provider == .zhiyun && deviceVerificationRequired {
+            if deviceVerificationPhone != phone {
+                setDeviceVerificationRequired(phone: phone)
+                smsHint = "手机号已变更，请先点「发送设备码」为这个号码验证本机。"
+                return
+            }
+            guard deviceCodeRequested else {
+                smsHint = "请先点「发送设备码」，收到设备验证码后再验证。当前填的旧登录码已失效，不要提交。"
+                return
+            }
+        }
         isBusy = true; defer { isBusy = false }
         do {
             if provider == .zhiyun && deviceVerificationRequired {
                 try await service.verifyDevice(phone: phone, code: code)
-                deviceVerificationRequired = false
+                setDeviceVerificationRequired(phone: nil)
                 setSMSCooldown(nil)
-                smsHint = "设备已验证。请重新获取登录验证码，旧登录码不可复用。"
+                smsHint = "设备已验证：第 3 步点「发送验证码」重新获取登录码，填入后点「登录」。"
                 return
             }
             try await service.loginSMS(phone: phone, code: code)
@@ -463,8 +492,11 @@ final class AppModel: ObservableObject {
             await loadVehiclesAndState()
         } catch {
             if case ZhiyunError.service(let code, _) = error, code == "0843" {
-                deviceVerificationRequired = true; setSMSCooldown(nil)
-                smsHint = "需要验证本机。请获取设备验证码并完成验证，然后重新获取登录码。"
+                setDeviceVerificationRequired(phone: phone); setSMSCooldown(nil)
+                smsHint = "需要验证本机：第 1 步点「发送设备码」，收到后填入并点「验证本机」；验证通过后再重新获取登录码。旧登录码已失效。"
+            } else if provider == .zhiyun && deviceVerificationRequired {
+                smsHint = "设备验证未通过，请核对设备验证码；如已过期，等倒计时结束重新发送设备码。"
+                if !(await handleSessionExpiry(error)) { alertMessage = ErrorFormatter.message(for: error) }
             } else if !(await handleSessionExpiry(error)) { alertMessage = ErrorFormatter.message(for: error) }
         }
     }
@@ -533,7 +565,7 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func refresh() async {
+    func refresh(recordHistory: Bool = false) async {
         DiagnosticLog.shared.record("user.refresh", ["busy": isBusy, "logged_in": loggedIn])
         guard !isBusy else { return }
         beginStateRefresh()
@@ -543,6 +575,15 @@ final class AppModel: ObservableObject {
             try? await Task.sleep(for: .milliseconds(350))
             if let selected { snapshot = demoSnapshot(for: selected) }
         } else { await loadVehiclesAndState() }
+        if recordHistory {
+            if loggedIn, let selected {
+                OperationHistory.shared.record(.refresh, title: "刷新车况",
+                    detail: "车况时间 \(snapshot.updatedAt.isEmpty ? "未知" : snapshot.updatedAt) · \(selected.shortVIN)", result: .success)
+            } else {
+                OperationHistory.shared.record(.refresh, title: "刷新车况",
+                    detail: loggedIn ? "暂无绑定车辆" : "未登录", result: .failure)
+            }
+        }
     }
 
     /// The digital-key page needs a definite outcome for the vehicle-list read,
@@ -596,13 +637,17 @@ final class AppModel: ObservableObject {
             if result.status == "success" {
                 if action == .airOn { rememberClimate(temperature: temperature, minutes: minutes, vin: car.vin) }
                 banner = .success("\(action.title)成功 · \(car.shortVIN)")
+                OperationHistory.shared.record(.control, title: action.title, detail: car.shortVIN, result: .success)
                 UINotificationFeedbackGenerator().notificationOccurred(.success)
                 await refreshSelectedState()
                 scheduleBannerDismiss()
             } else if result.status != "failed", let ticket = pendingTicket {
                 banner = .pending(ticket, "\(action.title)仍需确认 · \(car.shortVIN)。" + result.message)
+                OperationHistory.shared.record(.control, title: action.title, detail: result.message, result: .pending)
             } else {
                 banner = .failure("\(action.title)失败 · \(car.shortVIN)\n" + CommandFailureDescription.message(for: result))
+                OperationHistory.shared.record(.control, title: action.title,
+                    detail: CommandFailureDescription.message(for: result), result: .failure)
                 UINotificationFeedbackGenerator().notificationOccurred(.error)
             }
         } catch {
@@ -612,7 +657,11 @@ final class AppModel: ObservableObject {
                 banner = .pending(ticket, ticket.seq.isEmpty
                     ? "「\(Self.actionTitle(ticket.action))」提交结果未确认 · \(ticket.vin.suffix(4))。未取得回执编号，无法查询；请核实车辆状态后处理旧记录，勿重复发送。"
                     : "「\(Self.actionTitle(ticket.action))」结果未确认 · \(ticket.vin.suffix(4))，请查询原回执")
-            } else { banner = .failure(ErrorFormatter.message(for: error)) }
+            } else {
+                banner = .failure(ErrorFormatter.message(for: error))
+                OperationHistory.shared.record(.control, title: action.title,
+                    detail: ErrorFormatter.message(for: error), result: .failure)
+            }
         }
     }
 
@@ -691,12 +740,16 @@ final class AppModel: ObservableObject {
             pendingTicket = await service.pendingCommand()
             if result.status == "success" {
                 banner = .success("\(control.title)成功 · \(car.shortVIN)")
+                OperationHistory.shared.record(.control, title: control.title, detail: car.shortVIN, result: .success)
                 await refreshSelectedState()
                 scheduleBannerDismiss()
             } else if let ticket = pendingTicket {
                 banner = .pending(ticket, "\(control.title)仍需确认。" + result.message)
+                OperationHistory.shared.record(.control, title: control.title, detail: result.message, result: .pending)
             } else {
                 banner = .failure("\(control.title)失败：" + CommandFailureDescription.message(for: result))
+                OperationHistory.shared.record(.control, title: control.title,
+                    detail: CommandFailureDescription.message(for: result), result: .failure)
             }
         } catch {
             if await handleSessionExpiry(error) { return }

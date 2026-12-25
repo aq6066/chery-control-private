@@ -438,6 +438,8 @@ final class AftermarketBoxKeyService: NSObject, ObservableObject {
         guard let peripheral, let rxCharacteristic, isConnected,
               peripheral.state == .connected else {
             log("未连接，无法发送「\(command.title)」")
+            OperationHistory.shared.record(reason == .proximityThreshold ? .proximity : .bluetooth,
+                title: "蓝牙\(command.title)", detail: "未连接盒子 · \(reason.rawValue)", result: .failure)
             refreshStatus()  // 显示与实际脱节时顺手纠正
             return
         }
@@ -445,6 +447,8 @@ final class AftermarketBoxKeyService: NSObject, ObservableObject {
         let now = Date()
         guard now.timeIntervalSince(lastCommandAt) > 0.4 else {
             log("发送过快，已忽略「\(command.title)」")
+            OperationHistory.shared.record(reason == .proximityThreshold ? .proximity : .bluetooth,
+                title: "蓝牙\(command.title)", detail: "发送过快已忽略 · \(reason.rawValue)", result: .failure)
             return
         }
         lastCommandAt = now
@@ -465,6 +469,9 @@ final class AftermarketBoxKeyService: NSObject, ObservableObject {
         let type: CBCharacteristicWriteType = .withoutResponse // 官方恒 withoutResponse，实测直发成功
         peripheral.writeValue(data, for: rxCharacteristic, type: type)
         log("发送 \(command.title)（原因：\(reason.rawValue)）：\(Self.hex(data))")
+        OperationHistory.shared.record(reason == .proximityThreshold ? .proximity : .bluetooth,
+            title: reason == .proximityThreshold ? "感应\(command.title)" : "蓝牙\(command.title)",
+            detail: "已发送 · \(reason.rawValue)", result: .success)
         // 只限感应关锁：发出后延迟刷新车况确认是否真锁上，未确认发本地通知。
         // 手动关锁不触发；期间若又开锁（走回车边），取消待确认，避免误报。
         if command == .lock, reason == .proximityThreshold {
@@ -1141,6 +1148,7 @@ extension AftermarketBoxKeyService: CBPeripheralDelegate {
         UserDefaults.standard.set(voltage, forKey: "aftermarket.battery.voltage")
         UserDefaults.standard.set(batteryVoltageUpdatedAt!.timeIntervalSince1970,
                                   forKey: "aftermarket.battery.updatedAt")
+        BatteryHistory.shared.record(voltage: voltage, at: batteryVoltageUpdatedAt!)
         if changed {
             log(String(format: "电瓶电压：%.1f V", voltage))
         }

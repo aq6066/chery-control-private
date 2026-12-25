@@ -29,11 +29,12 @@ struct WidgetControlIntent: AppIntent {
             await WidgetFeedback.shared.send(title: command.title, message: feedback, vin: vehicleID)
             WidgetCenter.shared.reloadTimelines(ofKind: WidgetStore.kind)
             WidgetCenter.shared.reloadTimelines(ofKind: WidgetStore.standaloneKind)
+            WidgetCenter.shared.reloadTimelines(ofKind: WidgetStore.lockScreenKind)
             return .result(dialog: IntentDialog(stringLiteral: feedback))
         }
         guard let action = VehicleAction(rawValue: command.rawValue) else { throw WidgetExecutionError() }
         do {
-            if AppModel.shared.confirmAllActions || (vehicleID.hasPrefix("zhiyun:") && command == .airOff) {
+            if AppModel.shared.confirmAllActions || command == .tailgateOpen || (vehicleID.hasPrefix("zhiyun:") && command == .airOff) {  // 远程开尾门必确认防误触
                 let warning = vehicleID.hasPrefix("zhiyun:") && command == .airOff ? "关闭智云空调可能同时关闭发动机。" : ""
                 let dialog: IntentDialog = "\(warning)确定对 VIN 尾号 \(String(vehicleID.suffix(4))) 的车辆执行\(command.title)？"
                 if #available(iOS 18.0, *) { try await requestConfirmation(dialog: dialog) }
@@ -59,10 +60,12 @@ struct WidgetControlIntent: AppIntent {
             await WidgetFeedback.shared.send(title: command.title + "提示", message: detail, vin: vehicleID)
             WidgetCenter.shared.reloadTimelines(ofKind: WidgetStore.kind)
             WidgetCenter.shared.reloadTimelines(ofKind: WidgetStore.standaloneKind)
+            WidgetCenter.shared.reloadTimelines(ofKind: WidgetStore.lockScreenKind)
             throw error
         }
         WidgetCenter.shared.reloadTimelines(ofKind: WidgetStore.kind)
             WidgetCenter.shared.reloadTimelines(ofKind: WidgetStore.standaloneKind)
+            WidgetCenter.shared.reloadTimelines(ofKind: WidgetStore.lockScreenKind)
         #endif
         return .result(dialog: IntentDialog(stringLiteral: feedback))
     }
@@ -91,10 +94,12 @@ struct WidgetRefreshIntent: AppIntent {
             await WidgetFeedback.shared.send(title: "组件查询提示", message: detail, vin: vehicleID)
             WidgetCenter.shared.reloadTimelines(ofKind: WidgetStore.kind)
             WidgetCenter.shared.reloadTimelines(ofKind: WidgetStore.standaloneKind)
+            WidgetCenter.shared.reloadTimelines(ofKind: WidgetStore.lockScreenKind)
             throw error
         }
         WidgetCenter.shared.reloadTimelines(ofKind: WidgetStore.kind)
             WidgetCenter.shared.reloadTimelines(ofKind: WidgetStore.standaloneKind)
+            WidgetCenter.shared.reloadTimelines(ofKind: WidgetStore.lockScreenKind)
         #endif
         return .result(dialog: IntentDialog(stringLiteral: feedback))
     }
@@ -123,10 +128,12 @@ struct WidgetReceiptIntent: AppIntent {
             await WidgetFeedback.shared.send(title: "组件查询提示", message: detail, vin: vehicleID)
             WidgetCenter.shared.reloadTimelines(ofKind: WidgetStore.kind)
             WidgetCenter.shared.reloadTimelines(ofKind: WidgetStore.standaloneKind)
+            WidgetCenter.shared.reloadTimelines(ofKind: WidgetStore.lockScreenKind)
             throw error
         }
         WidgetCenter.shared.reloadTimelines(ofKind: WidgetStore.kind)
             WidgetCenter.shared.reloadTimelines(ofKind: WidgetStore.standaloneKind)
+            WidgetCenter.shared.reloadTimelines(ofKind: WidgetStore.lockScreenKind)
         #endif
         return .result(dialog: IntentDialog(stringLiteral: feedback))
     }

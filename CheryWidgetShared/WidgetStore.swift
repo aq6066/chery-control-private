@@ -16,6 +16,10 @@ struct WidgetVehicleRecord: Codable, Identifiable, Equatable, Sendable {
     // True when some door/window/trunk state was not reported; the widget
     // must not claim everything is closed in that case.
     var closureUnknown: Bool?
+    // 12V battery voltage from the aftermarket box (bytes[14]/10),
+    // synced by the app for the lock-screen widget. Optional for old caches.
+    var batteryVoltage: Double?
+    var batteryVoltageUpdatedAt: Date?
     var reportTime = "等待刷新"
     var refreshedAt: Date?
     var message = ""
@@ -42,6 +46,31 @@ struct WidgetDisplaySettings: Codable, Equatable, Sendable {
     var standaloneButtons: [String]?
     var standaloneSticker: String?
     var standaloneStickerCode: String?
+    // Appearance, edited in-app (reference-style settings page) and read
+    // by both static widgets. Raw strings / optionals for old caches.
+    var theme: String?            // system | light | dark
+    var layout: String?           // garage | minimal | cockpit
+    var backgroundOpacity: Double? // 0.3...1
+    var showUpdateTime: Bool?
+    var showRefreshButton: Bool?
+    var showDivider: Bool?
+    var density: String?          // compact | standard | roomy
+    var themeStyle: String { ["light", "dark"].contains(theme ?? "") ? theme! : "system" }
+    var layoutStyle: String { ["minimal", "cockpit"].contains(layout ?? "") ? layout! : "garage" }
+    var densityStyle: String { ["compact", "roomy"].contains(density ?? "") ? density! : "standard" }
+    var opacityValue: Double { min(max(backgroundOpacity ?? 1, 0.3), 1) }
+    var showsUpdateTime: Bool { showUpdateTime ?? true }
+    var showsRefreshButton: Bool { showRefreshButton ?? true }
+    var showsDivider: Bool { showDivider ?? true }
+    /// Restore appearance + action slots; keep vehicle choice and the
+    /// standalone VIN/name so resetting looks never unbinds a vehicle.
+    mutating func resetAppearance() {
+        theme = nil; layout = nil; backgroundOpacity = nil
+        showUpdateTime = nil; showRefreshButton = nil; showDivider = nil
+        density = nil; buttons = nil; standaloneButtons = nil
+        sticker = nil; stickerCode = nil
+        standaloneSticker = nil; standaloneStickerCode = nil
+    }
     static let defaultButtons = ["bluetoothUnlock", "bluetoothLock", "lock", "windowClose", "airOn", "findCar"]
     static let defaultStandaloneButtons = ["lock", "windowClose", "airOn", "findCar"]
 }
@@ -52,6 +81,8 @@ struct WidgetCache: Codable, Equatable, Sendable {
     /// App's currently selected vehicle; the shared widget follows it
     /// unless settings.vehicleID pins another vehicle.
     var currentVehicleID: String?
+    /// Last time the app published vehicle state (容器与同步 status).
+    var lastSyncedAt: Date?
     var settings: WidgetDisplaySettings?
     var displaySettings: WidgetDisplaySettings { settings ?? WidgetDisplaySettings() }
     func vehicle(id: String?) -> WidgetVehicleRecord? {
@@ -71,6 +102,7 @@ struct WidgetCache: Codable, Equatable, Sendable {
 struct WidgetStore: Sendable {
     static let kind = "CheryVehicleWidget"
     static let standaloneKind = "CheryStandaloneVehicleWidget"
+    static let lockScreenKind = "CheryLockScreenWidget"
     let directory: URL?
     init(directory: URL? = nil) {
         #if os(iOS)
@@ -152,6 +184,10 @@ struct WidgetStore: Sendable {
         } else {
             try? FileManager.default.removeItem(at: url)
         }
+    }
+    /// How many shared car thumbnails are cached (容器与同步 status).
+    func cachedCarImageCount(vins: [String]) -> Int {
+        vins.filter { carImageData(vin: $0) != nil }.count
     }
     func setMessage(_ message: String, vehicleID: String) {
         update { cache in

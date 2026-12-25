@@ -28,7 +28,7 @@ struct ControlAreaView: View {
             .map { ConfiguredControl(title: $0.title, action: "basic:" + $0.rawValue) }
 
         let extras: [ConfiguredControl] = car.isZhiyun
-            ? ["zhiyun:trunkUnlock", "zhiyun:electricTailgateOpen", "zhiyun:electricTailgateClose", "zhiyun:sunroofOpen", "zhiyun:sunroofVent", "zhiyun:sunroofClose"]
+            ? ["zhiyun:electricTailgateClose", "zhiyun:sunroofOpen", "zhiyun:sunroofVent", "zhiyun:sunroofClose"]  // 开尾门由 basic:tailgateOpen 统一入口（车门与车窗类），智云内部按权限选电动开尾门/后备箱解锁
                 .map { ConfiguredControl(title: ControlLibrary.title($0), action: $0) }
             : ControlLibrary.definitions(for: car)
                 .map { ConfiguredControl(title: car.isSTSP && $0.0 == "air" ? "空调温度与开关" : $0.1.label, action: $0.0) }
@@ -272,7 +272,7 @@ struct ControlAreaView: View {
     private func handleTap(_ item: ConfiguredControl) {
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         if item.basicAction != nil {
-            if model.confirmAllActions {
+            if model.confirmAllActions || item.basicAction == .tailgateOpen {  // 远程开尾门必确认防误触
                 pendingControl = item
                 pendingResolved = ControlTileState(control: item, snapshot: model.snapshot).resolved
                 confirmControl = true

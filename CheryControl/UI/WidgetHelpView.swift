@@ -15,11 +15,22 @@ struct WidgetHelpView: View {
     @State private var standaloneVIN = ""
     @State private var standaloneName = ""
     @State private var standaloneSaved = ""
+    @State private var previewLarge = false
+    @State private var confirmReset = false
+    @State private var lastSyncedAt: Date?
+    @State private var thumbnailCount = 0
+    @State private var previewVehicle: WidgetVehicleRecord?
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.colorScheme) private var colorScheme
     private func checkSharedState() {
         let store = WidgetStore()
+        let cache = store.load()
         sharedAvailable = store.available
-        sharedVehicleCount = store.load().vehicles.count
+        sharedVehicleCount = cache.vehicles.count
+        lastSyncedAt = cache.lastSyncedAt
+        previewVehicle = cache.sharedVehicle()
+        thumbnailCount = store.cachedCarImageCount(
+            vins: cache.vehicles.map { WidgetStore.vin(fromVehicleID: $0.id) })
     }
     private func loadSettings() {
         settings = WidgetSettingsStore.load()
@@ -31,8 +42,169 @@ struct WidgetHelpView: View {
         settings = WidgetSettingsStore.load()
     }
     private var widgetVehicles: [Vehicle] { model.vehicles.filter(\.supportsRemoteControl) }
+    // In-app card preview mirroring the desktop widget with the same
+    // settings + shared snapshot (own implementation, no copied assets).
+    @ViewBuilder private var widgetPreview: some View {
+        let dark = settings.themeStyle == "dark"
+            || (settings.themeStyle == "system" && colorScheme == .dark)
+        let bg = dark ? Color(red: 0.11, green: 0.11, blue: 0.12) : Color(red: 0.97, green: 0.98, blue: 1.00)
+        let fg = dark ? Color.white : Color.black
+        let mint = dark ? Color(red: 0.45, green: 0.85, blue: 0.55) : Color(red: 0.10, green: 0.55, blue: 0.30)
+        let scale: CGFloat = settings.densityStyle == "compact" ? 0.8 : settings.densityStyle == "roomy" ? 1.2 : 1
+        let commands = WidgetCommand.list(from: settings.buttons)
+            ?? WidgetCommand.list(from: WidgetDisplaySettings.defaultButtons) ?? []
+        let shown = Array(commands.prefix(previewLarge ? 8 : 4))
+        VStack(alignment: .leading, spacing: 7 * scale) {
+            if let car = previewVehicle {
+                HStack(alignment: .top, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 6) {
+                            Text(car.name).font(.system(size: 15, weight: .semibold)).lineLimit(1)
+                            if settings.showsRefreshButton {
+                                Spacer(minLength: 0)
+                                Image(systemName: "arrow.clockwise")
+                                    .font(.system(size: 11, weight: .semibold)).foregroundStyle(mint)
+                            }
+                        }
+                        HStack(alignment: .firstTextBaseline, spacing: 5) {
+                            Text(car.range).font(.system(size: previewLarge ? 44 : 34, weight: .bold)).monospacedDigit()
+                            Text("可续航 km").font(.system(size: 11)).foregroundStyle(.secondary)
+                        }
+                        HStack(spacing: 5) {
+                            Text("油量 \(car.fuel)%").font(.system(size: 10, weight: .medium))
+                                .padding(.horizontal, 6).padding(.vertical, 2.5)
+                                .background(Color.gray.opacity(0.15), in: Capsule())
+                            Text(car.locked == true ? "车辆已锁" : car.locked == false ? "未锁车" : "锁状态未知")
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(car.locked == false ? Color.red : mint)
+                                .padding(.horizontal, 6).padding(.vertical, 2.5)
+                                .background(Color.gray.opacity(0.15), in: Capsule())
+                            if settings.showsUpdateTime, let at = car.refreshedAt {
+                                Spacer(minLength: 0)
+                                Text("更新 \(at.formatted(date: .omitted, time: .shortened))")
+                                    .font(.system(size: 10).monospacedDigit()).foregroundStyle(.secondary)
+                                    .lineLimit(1).fixedSize()
+                            }
+                        }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                    if settings.layoutStyle != "minimal" {
+                        Image(systemName: "car.side.fill")
+                            .font(.system(size: previewLarge ? 64 : 44))
+                            .foregroundStyle(mint.opacity(0.85))
+                    }
+                }
+                if settings.showsDivider && !shown.isEmpty { Divider().opacity(0.6) }
+                if !shown.isEmpty {
+                    HStack(spacing: 7) {
+                        ForEach(shown, id: \.rawValue) { command in
+                            VStack(spacing: 3) {
+                                Image(systemName: command.icon)
+                                    .font(.system(size: 16, weight: .medium)).foregroundStyle(mint)
+                                Text(command.title).font(.system(size: 11, weight: .semibold)).lineLimit(1)
+                            }.frame(maxWidth: .infinity)
+                                .padding(.vertical, 8)
+                                .background(dark ? Color.white.opacity(0.08) : Color.white,
+                                            in: RoundedRectangle(cornerRadius: settings.layoutStyle == "cockpit" ? 999 : 14))
+                        }
+                    }
+                }
+            } else {
+                Label("瑞行车控", systemImage: "car.side.fill").font(.headline).foregroundStyle(mint)
+                Text("登录并刷新车辆后，这里预览桌面卡片。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }.padding(12 * scale)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .foregroundStyle(fg)
+            .background(bg.opacity(settings.opacityValue),
+                        in: RoundedRectangle(cornerRadius: 20))
+            .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(Color.primary.opacity(0.08)))
+            .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
+    }
+
     var body: some View {
         List {
+            Section("卡片预览") {
+                Picker("预览尺寸", selection: $previewLarge) {
+                    Text("中号 4×2").tag(false)
+                    Text("大号 4×4").tag(true)
+                }.pickerStyle(.segmented)
+                widgetPreview
+                Text("预览与桌面共用同一份设置与共享车况快照；在本页改外观与动作槽后自动同步到桌面，无需长按编辑。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section("外观与动作定制") {
+                Picker("主题", selection: Binding(
+                    get: { settings.themeStyle },
+                    set: { value in saveSettings { $0.theme = value } }
+                )) {
+                    Text("跟随系统").tag("system")
+                    Text("浅色").tag("light")
+                    Text("深色").tag("dark")
+                }
+                Picker("布局样式", selection: Binding(
+                    get: { settings.layoutStyle },
+                    set: { value in saveSettings { $0.layout = value } }
+                )) {
+                    Text("车库").tag("garage")
+                    Text("极简").tag("minimal")
+                    Text("仪表").tag("cockpit")
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    LabeledContent("背景不透明度", value: "\(Int(settings.opacityValue * 100))%")
+                    Slider(value: Binding(
+                        get: { settings.opacityValue },
+                        // Live preview while dragging; persist + reload
+                        // the desktop only when the drag ends.
+                        set: { value in settings.backgroundOpacity = value }
+                    ), in: 0.3...1, step: 0.05) { editing in
+                        if !editing {
+                            let value = settings.opacityValue
+                            saveSettings { $0.backgroundOpacity = value }
+                        }
+                    }
+                    Text("只淡卡片底，不淡文字与车图。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Toggle("显示更新时间", isOn: Binding(
+                    get: { settings.showsUpdateTime },
+                    set: { value in saveSettings { $0.showUpdateTime = value } }
+                ))
+                Toggle("显示刷新按钮", isOn: Binding(
+                    get: { settings.showsRefreshButton },
+                    set: { value in saveSettings { $0.showRefreshButton = value } }
+                ))
+                Picker("分隔线", selection: Binding(
+                    get: { settings.showsDivider },
+                    set: { value in saveSettings { $0.showDivider = value } }
+                )) {
+                    Text("显示").tag(true)
+                    Text("隐藏").tag(false)
+                }
+                Picker("排版密度", selection: Binding(
+                    get: { settings.densityStyle },
+                    set: { value in saveSettings { $0.density = value } }
+                )) {
+                    Text("紧凑").tag("compact")
+                    Text("标准").tag("standard")
+                    Text("宽松").tag("roomy")
+                }
+                NavigationLink {
+                    WidgetLayoutEditorView(target: .shared)
+                } label: {
+                    LabeledContent("自定义动作槽", value: "共享车况")
+                }
+                Button("恢复默认配置", role: .destructive) { confirmReset = true }
+                    .confirmationDialog("恢复默认配置？", isPresented: $confirmReset, titleVisibility: .visible) {
+                        Button("恢复默认", role: .destructive) {
+                            saveSettings { $0.resetAppearance() }
+                            checkSharedState()
+                        }
+                        Button("取消", role: .cancel) {}
+                    } message: {
+                        Text("外观、按钮与贴纸恢复默认；显示车辆与独立控制 VIN 保留。")
+                    }
+            }
             Section("共享车况组件设置") {
                 Picker("显示车辆", selection: Binding(
                     get: { settings.vehicleID ?? "" },
@@ -47,7 +219,7 @@ struct WidgetHelpView: View {
                         Text("已选车辆 · VIN 尾号 \(pinned.suffix(4))").tag(pinned)
                     }
                 }
-                NavigationLink("选择按钮并拖动排序") { WidgetLayoutEditorView(target: .shared) }
+                NavigationLink("自定义动作槽 · 共享车况") { WidgetLayoutEditorView(target: .shared) }
                 Picker("车辆贴纸", selection: Binding(
                     get: { WidgetSticker(rawValue: settings.sticker ?? "") ?? .none },
                     set: { value in saveSettings { $0.sticker = value.rawValue } }
@@ -85,7 +257,7 @@ struct WidgetHelpView: View {
                         : "已保存，桌面组件随即刷新。"
                 }
                 if !standaloneSaved.isEmpty { Text(standaloneSaved).font(.caption).foregroundStyle(.secondary) }
-                NavigationLink("选择按钮并拖动排序") { WidgetLayoutEditorView(target: .standalone) }
+                NavigationLink("自定义动作槽 · 独立控制") { WidgetLayoutEditorView(target: .standalone) }
                 Picker("车辆贴纸", selection: Binding(
                     get: { WidgetSticker(rawValue: settings.standaloneSticker ?? "") ?? .none },
                     set: { value in saveSettings { $0.standaloneSticker = value.rawValue } }
@@ -134,11 +306,18 @@ struct WidgetHelpView: View {
                 Text("空调沿用 App 当前设置，默认 24℃、10 分钟。提交受理不等于执行成功，请查询回执。存在未确认指令时不会重复发送；组件展示的是云端快照，上报时间可能较早。")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            Section("共享状态") {
-                LabeledContent("主 App 共享容器", value: sharedAvailable ? "可读写" : "不可用")
-                LabeledContent("App 车辆数", value: "\(model.vehicles.count)")
-                LabeledContent("已同步可控车辆", value: "\(sharedVehicleCount)")
-                Button(syncing ? "正在同步…" : "重新同步组件车辆") {
+            Section("锁屏小组件") {
+                Text("长按锁屏 → 自定 → 添加小组件，选「瑞行车控 · 锁屏一格」，推荐圆形一格：续航环形进度，中间显示锁状态图标与续航公里数。矩形（占两格，显示车型、续航、油量、已锁与车窗已关等状态）与行内（时间上方一行）也保留可选。点按打开 App。车辆跟随上方显示车辆设置，数据随车况刷新同步。")
+            }
+            Section("容器与同步") {
+                LabeledContent("App Group", value: sharedAvailable
+                    ? "已就绪 · \(AppGroupResolver.sharedGroup ?? "默认组")" : "不可用")
+                LabeledContent("已同步车辆", value: "\(sharedVehicleCount) 台")
+                LabeledContent("最近同步", value: lastSyncedAt.map {
+                    $0.formatted(date: .abbreviated, time: .shortened)
+                } ?? "尚未同步")
+                LabeledContent("缩略车图", value: thumbnailCount > 0 ? "已缓存 \(thumbnailCount) 张" : "未缓存")
+                Button(syncing ? "正在同步…" : "立即同步并刷新桌面") {
                     syncing = true
                     Task {
                         await model.resyncWidgets()
