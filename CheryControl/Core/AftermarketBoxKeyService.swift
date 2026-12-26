@@ -135,6 +135,14 @@ final class AftermarketBoxKeyService: NSObject, ObservableObject {
     private var rssiTimer: DispatchSourceTimer?
     private var nearCount = 0      // 连续满足开锁条件的采样数
     private var farCount = 0       // 连续满足上锁条件的采样数
+    private var weakFarCount = 0   // 连续满足弱信号提前上锁条件的采样数
+    /// 弱信号区内信号突然增强过：本次离车停用提前上锁，改走边缘感应
+    /// 判定（走远阈值上锁）。信号回到开锁区（人回到车边）或断开后清除。
+    private var weakLockEdgeFallback = false
+    /// 最近一次观测到的 RSSI（原始采样）与时刻：断开后 cleanup 会清样本，
+    /// 离车兜底靠它判断断开前是不是已弱到离车程度。
+    private var lastObservedRSSI: Double?
+    private var lastObservedRSSIAt: Date = .distantPast
     private var lastProximityActionAt: Date = {
         let t = UserDefaults.standard.double(forKey: "aftermarket.proximity.lastActionAt")
         return t > 0 ? Date(timeIntervalSince1970: t) : .distantPast
@@ -177,6 +185,26 @@ final class AftermarketBoxKeyService: NSObject, ObservableObject {
     private let lockWindowSamples = 7
     private let lockDebounceSamples = 2
     private let lockAvgMargin: Double = 1  // 上锁平均护栏：7 点平均 ≤ 阈值+此值
+    // 弱信号提前上锁（2026-12-26 用户实测两次漏锁：离车信号到 -95 左右
+    // 蓝牙直接断开，上锁阈值 -100 的 7 点中值还没凑满就没机会发帧；
+    // 同日用户定判定口径：持续减弱才提前，突然增强再减弱走边缘判定）：
+    // 未上锁、信号持续减弱（最近 11 点跨度 5 秒分三段平均单调走弱、
+    // 首尾段差 ≥4 dB）且短窗中值已弱到上锁阈值+5（-100 时即 -95）、
+    // 连续 2 次命中（跨度 0.5 秒；中值到线本身已含确认），不等 -100
+    // 提前发关锁帧，赶在连接断开前。只是在 -95 附近徘徊（无持续减弱）
+    // 不提前，仍走边缘感应判定（7 点中值 ≤ 上锁阈值等，见上）。
+    // 弱信号区内信号突然增强（单点跳升 ≥5 dB，或短窗中值 0.5 秒内
+    // 回升 ≥4 dB）说明人可能在边缘来回/绕车，本次离车锁存停用提前
+    // 上锁、只走边缘判定，直到信号回到开锁区或断开才解除；若因此
+    // 断开仍未锁，断开后离车守护远程补锁兜底（见
+    // evaluateLeaveGuardAfterRefresh）。
+    // 宽限期/发动机守卫/已上锁/冷却与阈值上锁同一套。
+    private let weakLockMarginDB: Double = 5
+    private let weakLockDebounceSamples = 2
+    private let weakLockTrendWindowSamples = 11  // 持续减弱观察窗（跨度 5 秒）
+    private let weakLockTrendDeclineDB: Double = 4  // 首尾段平均至少减弱此值
+    private let weakLockSuddenRiseDB: Double = 5  // 单点跳升达到此值算突然增强
+    private let weakLockMedianReboundDB: Double = 4  // 短窗中值回升达到此值算突然增强
     // 趋势预测提前开锁（2026-12-25 实测：主驾 -60、门外 -70，
     // 开锁阈值 -90 却要到主驾门边约 1 米才触发，信号上报/平滑滞后明显；
     // 闭锁 -100 车尾后 3 米触发属正常，不动上锁侧）：
@@ -855,11 +883,13 @@ final class AftermarketBoxKeyService: NSObject, ObservableObject {
             try? await Task.sleep(for: .seconds(self?.leaveGuardRefreshDelay ?? 5))
             guard let self, !Task.isCancelled,
                   generation == self.leaveGuardGeneration else { return }
-            await self.evaluateLeaveGuardAfterRefresh(generation: generation)
+            await self.evaluateLeaveGuardAfterRefresh(generation: generation,
+                                                       lastRSSI: Date().timeIntervalSince(self.lastObservedRSSIAt) <= 30
+                                                           ? self.lastObservedRSSI : nil)
         }
     }
 
-    private func evaluateLeaveGuardAfterRefresh(generation: Int) async {
+    private func evaluateLeaveGuardAfterRefresh(generation: Int, lastRSSI: Double?) async {
         defer { if generation == leaveGuardGeneration { leaveGuardTask = nil } }
         guard proximityEnabled, !userDisconnected else {
             log("离车守护：等待期间感应已关闭或手动断开，取消判定")
@@ -873,10 +903,7 @@ final class AftermarketBoxKeyService: NSObject, ObservableObject {
             log("离车守护：关锁确认进行中，跳过（由确认流程负责提醒）")
             return
         }
-        guard Date().timeIntervalSince(lastLeaveGuardNotifyAt) > 600 else {
-            log("离车守护：10 分钟内已提醒过，不重复刷新判定")
-            return
-        }
+        // 10 分钟节流只限提醒本身，不拦远程补锁：刚提醒过又漏锁一次仍要补。
         let model = AppModel.shared
         guard model.loggedIn, !model.isDemo else {
             log("离车守护：App 未登录真实账号，无法刷新车况确认，不发通知")
@@ -898,7 +925,20 @@ final class AftermarketBoxKeyService: NSObject, ObservableObject {
         let snapshot = model.snapshot
         let age = VehicleDataAge.date(snapshot.updatedAt).map { Date().timeIntervalSince($0) }
         guard let age, age <= 300 else {
-            log("离车守护：刷新后车况快照缺失或已过期（\(snapshotDescription(snapshot))），不发通知")
+            // 车况拿不到新鲜值时不远程补锁（怕发动机状态未知误锁），但断开前
+            // 信号已弱且感应状态未上锁时至少通知检查，别静默漏锁。
+            if let lastRSSI, lastRSSI <= effectiveUnlockThreshold - weakLockMarginDB,
+               proximityLocked != true,
+               Date().timeIntervalSince(lastLeaveGuardNotifyAt) > 600 {
+                log("离车守护：断开前信号弱（\(Int(lastRSSI)) dBm）且未上锁，但车况未更新（\(snapshotDescription(snapshot))），通知检查")
+                lastLeaveGuardNotifyAt = Date()
+                await postLocalNotification(
+                    title: "离车守护提醒",
+                    body: "蓝牙断开前信号已弱，车辆可能未关锁且车况未能更新，请检查车辆。",
+                    identifier: "aftermarket-leave-guard-\(Int(Date().timeIntervalSince1970))")
+            } else {
+                log("离车守护：刷新后车况快照缺失或已过期（\(snapshotDescription(snapshot))），不发通知")
+            }
             return
         }
         var problems: [String] = []
@@ -906,6 +946,28 @@ final class AftermarketBoxKeyService: NSObject, ObservableObject {
         if snapshot.isEngineRunning == true { problems.append("发动机未熄火") }
         guard !problems.isEmpty else {
             log("离车守护：刷新后车况正常（\(snapshotDescription(snapshot))），不发通知")
+            return
+        }
+        // 断开补锁兜底（2026-12-26 两次漏锁）：断开前信号已弱到离车程度
+        // （≤ 开锁阈值-5，如 -90 时 -95）、刷新确认仍未锁、发动机未发动、
+        // 不在开锁宽限期内、期间未重连——蓝牙帧已发不出去，改走远程锁车。
+        // 只提醒不补锁的旧口径在这种断开下等于放任未锁，故此处真补锁；
+        // 补锁成功（perform 内同步感应状态）不再发提醒，失败才通知检查。
+        if snapshot.isLocked == false, proximityLocked != true,
+           snapshot.isEngineRunning != true,
+           let lastRSSI, lastRSSI <= effectiveUnlockThreshold - weakLockMarginDB,
+           Date().timeIntervalSince(lastUnlockSentAt) >= unlockGracePeriod {
+            log("离车守护：断开前信号弱（\(Int(lastRSSI)) dBm）、刷新确认仍未关锁，远程补锁（\(snapshotDescription(snapshot))）")
+            await model.perform(.lock)
+            guard generation == leaveGuardGeneration else { return }
+            if proximityLocked == true || model.snapshot.isLocked == true {
+                log("离车守护：远程补锁成功，不发通知")
+                return
+            }
+            log("离车守护：远程补锁未成功，转通知检查")
+        }
+        guard Date().timeIntervalSince(lastLeaveGuardNotifyAt) > 600 else {
+            log("离车守护：10 分钟内已提醒过，不重复通知（\(snapshotDescription(snapshot))）")
             return
         }
         lastLeaveGuardNotifyAt = Date()
@@ -1034,10 +1096,11 @@ final class AftermarketBoxKeyService: NSObject, ObservableObject {
         rssiTimer = nil
         rssiSamples.removeAll()
         currentRSSI = nil
+        weakLockEdgeFallback = false
         resetProximityCounters()
     }
 
-    private func resetProximityCounters() { nearCount = 0; farCount = 0 }
+    private func resetProximityCounters() { nearCount = 0; farCount = 0; weakFarCount = 0 }
 
     /// 同方向冷却：30 秒内刚发过同方向感应动作则不重发（跨重连保留，时间已持久化）。
     private func isSameDirectionCoolingDown(_ command: Command) -> Bool {
@@ -1046,8 +1109,15 @@ final class AftermarketBoxKeyService: NSObject, ObservableObject {
     }
 
     private func handleRSSI(_ value: Int) {
+        lastObservedRSSI = Double(value)
+        lastObservedRSSIAt = Date()
+        let previousSample = rssiSamples.last
+        let previousShortMedian: Double? = rssiSamples.count >= unlockWindowSamples
+            ? rssiSamples.suffix(unlockWindowSamples).sorted()[unlockWindowSamples / 2]
+            : nil
         rssiSamples.append(Double(value))
-        let sampleCapacity = max(lockWindowSamples, 9)  // 显示用 9 点平均，样本至少留 9 点
+        // 样本留够弱信号持续减弱观察窗（11 点）；其余窗口都取后缀，不受影响。
+        let sampleCapacity = max(lockWindowSamples, weakLockTrendWindowSamples)
         if rssiSamples.count > sampleCapacity {
             rssiSamples.removeFirst(rssiSamples.count - sampleCapacity)
         }
@@ -1072,8 +1142,42 @@ final class AftermarketBoxKeyService: NSObject, ObservableObject {
         let lockAvg = average(last: lockWindowSamples)
         currentRSSI = average(last: 3)  // 显示用 3 点平均，减小滞后（原 9 点变化太慢）
         guard proximityEnabled, isConnected else { return }
-        // 上锁只保留走远阈值一条路径：原「断开后重连补发」与阈值上锁重复，
-        // 已删除（2026-12-22 实测离车锁两次）。已上锁状态持久化，绝不重发。
+        // 突然增强锁存（用户口径）：弱信号区（短窗中值在开锁阈值以下）内
+        // 信号突然增强，说明人可能在边缘来回/绕车，本次离车停用 -95
+        // 提前上锁，只走边缘感应判定；信号回到开锁区（人回到车边）解除，
+        // 下一次离车重新按持续减弱判定。已上锁时不锁存（本次已结束）。
+        if unlockMedian >= effectiveUnlockThreshold || proximityLocked == true {
+            weakLockEdgeFallback = false
+        } else if !weakLockEdgeFallback,
+                  let previousSample, let previousShortMedian,
+                  previousShortMedian < effectiveUnlockThreshold,
+                  (Double(value) - previousSample >= weakLockSuddenRiseDB
+                    || unlockMedian - previousShortMedian >= weakLockMedianReboundDB) {
+            weakLockEdgeFallback = true
+            weakFarCount = 0
+            log("感应判定：信号突然增强（\(Int(previousSample)) → \(value) dBm），本次停用弱信号提前上锁，改走边缘感应判定（上锁阈值 \(Int(effectiveLockThreshold)) dBm）")
+        }
+        // 持续减弱：最近 11 点分三段（首/中/尾各 3 点）平均单调走弱
+        // （容 1 dB 噪声）且首尾差 ≥4 dB。只在 -95 附近徘徊不算，
+        // 不提前上锁，交给边缘感应判定。
+        let trendWindow = Array(rssiSamples.suffix(weakLockTrendWindowSamples))
+        var sustainedWeakening = false
+        var weakeningDecline: Double = 0
+        if trendWindow.count == weakLockTrendWindowSamples {
+            func segmentAverage(_ range: Range<Int>) -> Double {
+                trendWindow[range].reduce(0, +) / Double(range.count)
+            }
+            let head = segmentAverage(0..<3)
+            let middle = segmentAverage(4..<7)
+            let tail = segmentAverage(8..<11)
+            weakeningDecline = head - tail
+            sustainedWeakening = weakeningDecline >= weakLockTrendDeclineDB
+                && middle <= head + 1 && tail <= middle + 1
+        }
+        // 上锁路径：走远阈值 + 弱信号提前上锁（断开前发帧）+ 断开后远程
+        // 补锁兜底。原「断开后重连补发」与阈值上锁重复致锁两次，已删除；
+        // 现兜底只在断开前信号已弱、刷新确认仍未锁时远程补锁，不重连补发。
+        // 已上锁状态持久化，绝不重发。
         // 判定日志细化（借鉴简车）：触发/跳过都记平滑 RSSI、阈值、命中计数与快照状态，
         // 方便车边调参；被状态/冷却挡下只在命中数刚达标那一次记，不刷屏。
         let trendSamples = Array(rssiSamples.suffix(trendWindowSamples))
@@ -1181,6 +1285,34 @@ final class AftermarketBoxKeyService: NSObject, ObservableObject {
                 return
             }
             log("感应：走远（\(detail)），自动上锁（\(snapshotDescription(snapshot))）")
+            resetProximityCounters()
+            send(.lock, reason: .proximityThreshold)
+        } else if proximityLocked != true,
+                  !weakLockEdgeFallback,  // 突然增强过：只走边缘感应判定
+                  sustainedWeakening,     // 持续减弱才提前，徘徊不提前
+                  unlockMedian <= effectiveLockThreshold + weakLockMarginDB,
+                  (rssiSamples.last ?? 0) <= unlockMedian + 1 {  // 最新点不在回升中
+            // 弱信号提前上锁：信号持续减弱、还没弱到上锁阈值，但已弱到
+            // 连接随时会断的程度（见 weakLockMarginDB 注释）。连续命中
+            // 才发，宽限期内只积累不发、发动机发动跳过，与阈值上锁同一套守卫。
+            weakFarCount += 1; nearCount = 0; farCount = 0
+            let sinceUnlock = Date().timeIntervalSince(lastUnlockSentAt)
+            if sinceUnlock < unlockGracePeriod { return }
+            guard weakFarCount >= weakLockDebounceSamples else { return }
+            if isSameDirectionCoolingDown(.lock) { return }
+            let snapshot = AppModel.shared.snapshot
+            let age = VehicleDataAge.date(snapshot.updatedAt)
+                .map { Date().timeIntervalSince($0) }
+            if snapshot.isEngineRunning == true, let age, age <= 300 {
+                resetProximityCounters()
+                if Date().timeIntervalSince(lastEngineGuardLogAt) > 60 {
+                    lastEngineGuardLogAt = Date()
+                    log("感应判定：信号弱（短窗中值 \(String(format: "%.1f", unlockMedian)) dBm），但发动机发动中，跳过提前上锁（\(snapshotDescription(snapshot))）")
+                    recordProximitySkip(.lock, detail: "弱信号判定命中，发动机发动中，未发送")
+                }
+                return
+            }
+            log("感应：信号持续减弱（近 5 秒减弱 \(String(format: "%.1f", weakeningDecline)) dB）至 \(String(format: "%.1f", unlockMedian)) dBm（上锁阈值 \(Int(effectiveLockThreshold))，蓝牙可能直接断开），提前自动上锁（\(snapshotDescription(snapshot))）")
             resetProximityCounters()
             send(.lock, reason: .proximityThreshold)
         } else {
@@ -1333,8 +1465,9 @@ extension AftermarketBoxKeyService: CBCentralManagerDelegate {
             if let current = self.peripheral, current !== peripheral { return }
             let wasConnected = self.isConnected
             self.log("连接断开\(error.map { "：\($0.localizedDescription)" } ?? "")")
-            // 上锁只靠走远阈值在断开前触发；断开后不补发，避免与阈值上锁重复。
-            // 离车守护：断开 5 秒后刷新车况，确认仍未锁/未熄火才通知（不发关锁帧）。
+            // 上锁靠走远阈值/弱信号提前上锁在断开前发帧；断开后离车守护
+            // 5 秒后刷新车况，断开前信号已弱且仍未锁则远程补锁兜底，
+            // 补不成才通知。不做重连补发（曾致离车锁两次）。
             if wasConnected { self.checkLeaveGuardOnDisconnect() }
             if error != nil { self.consecutiveConnectFailures += 1 }
             self.cleanupConnection()
