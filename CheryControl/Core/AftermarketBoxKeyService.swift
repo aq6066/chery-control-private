@@ -199,12 +199,15 @@ final class AftermarketBoxKeyService: NSObject, ObservableObject {
     // 状态帧看门狗（借鉴简车原厂钥匙会话健康检测）：本连接内收到过 TX 状态帧后才启用，
     // 此后超过 35 秒无状态帧判定假连接并重连。盒子是否周期推帧未实证，
     // 从未收到状态帧的连接不启用，避免盒子只在命令后回帧时误断循环。
+    // 仅前台执行断开重连：后台感应中无帧可能是盒子不周期推帧，误杀会打断感应。
     private let txWatchdogTimeout: TimeInterval = 35
     private var lastTXFrameAt: Date?
     private var watchdogReconnectID: UUID?
     private var lastWatchdogReconnectAt: Date = .distantPast
     // 重连失败退避（借鉴简车）：连续失败 5 次转低频待命 60 秒再复检，
     // 防后台无限扫描/连接耗电；回前台、手动扫描/刷新立即取消待命补挂重连。
+    // 连接看门狗主动取消重连也计一次失败（见 cancelAndReconnect），
+    // 否则前台挂死/发现报错会绕过退避无限循环；就绪成功时清零。
     private let reconnectFailureLimit = 5
     private let reconnectStandbyDuration: TimeInterval = 60
     private var consecutiveConnectFailures = 0
@@ -237,6 +240,22 @@ final class AftermarketBoxKeyService: NSObject, ObservableObject {
     private var rxCharacteristic: CBCharacteristic?
     private var lastCommandAt: Date = .distantPast
     private var userDisconnected = false
+    // 连接/服务发现看门狗（2026-12-26 用户截图：系统蓝牙已连盒子，
+    // App 却一直「连接中」、当前信号「未连接」）：此前 state 进入
+    // connecting 后无人复核——didConnect 后服务/特征发现回调不来、
+    // 或 pending connect 挂死，refreshStatus 对 .connecting 只记日志，
+    // scanOrReconnect 又因 connecting 直接返回，永久卡死且 RSSI 永不采样。
+    // 现：刷新/重连先接管系统已连接的盒子（retrieveConnectedPeripherals），
+    // 连接或发现超过时限未就绪则重新发现服务，仍不行取消后重连。
+    // 后台 pending connect 是感应挂起等待的正常形态，不吃超时取消，
+    // 回前台刷新时再判定。
+    private let connectionTimeout: TimeInterval = 15
+    private var connectAttemptStartedAt: Date?
+    private var discoveryAttempts = 0
+    private var connectionWatchdogTask: Task<Void, Never>?
+    /// 超时/发现失败主动取消的连接：失败已在取消时计一次，
+    /// 其断开/失败回调只消费、不重复计数、不重复安排重连。
+    private var intentionalCancelID: UUID?
 
     var isConnected: Bool {
         if case .connected = state { return true }
@@ -269,6 +288,141 @@ final class AftermarketBoxKeyService: NSObject, ObservableObject {
         if central?.state == .poweredOn { scanOrReconnect() }
     }
 
+    private var isConnectingState: Bool {
+        if case .connecting = state { return true }
+        return false
+    }
+
+    /// 记一次连接尝试起点并挂看门狗：时限内未就绪走 recoverStuckConnection。
+    private func beginConnectAttempt(_ peripheral: CBPeripheral) {
+        connectAttemptStartedAt = Date()
+        discoveryAttempts = 0
+        state = .connecting(peripheral.name ?? namePrefix)
+        scheduleConnectionWatchdog(for: peripheral.identifier)
+    }
+
+    private func scheduleConnectionWatchdog(for id: UUID) {
+        connectionWatchdogTask?.cancel()
+        connectionWatchdogTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(self?.connectionTimeout ?? 15))
+            guard let self, !Task.isCancelled else { return }
+            self.connectionWatchdogTask = nil
+            self.recoverStuckConnection(id: id)
+        }
+    }
+
+    /// 连接/发现卡死恢复：先接管系统已连接的盒子；外设实际已连接但
+    /// 特征没就绪则重新发现服务（最多 3 次）；pending connect 前台挂死
+    /// 则取消后重连。后台不取消挂起等待（感应靠它等设备出现）。
+    private func recoverStuckConnection(id: UUID) {
+        guard !isConnected, !userDisconnected,
+              let peripheral, peripheral.identifier == id else { return }
+        // 只接管不同的外设对象；同一对象已连接但发现卡住走下面重试/取消，
+        // 否则接管每次重置发现计数、永远取消不了。
+        if adoptSystemConnectedPeripheral(allowSamePeripheral: false) { return }
+        guard UIApplication.shared.applicationState == .active else { return }
+        if peripheral.state == .connected {
+            if discoveryAttempts < 3 {
+                log("连接看门狗：外设已连接但特征未就绪，重新发现服务（第 \(discoveryAttempts + 1) 次）")
+                startDiscovery(peripheral, allServices: discoveryAttempts >= 2)
+                scheduleConnectionWatchdog(for: id)
+            } else {
+                cancelAndReconnect(peripheral, reason: "服务发现多次未就绪")
+            }
+        } else {
+            cancelAndReconnect(peripheral, reason: "连接超过 \(Int(connectionTimeout)) 秒未完成")
+        }
+    }
+
+    /// 主动取消卡死的连接并重连。延迟 0.6 秒再重连，让取消回调先落地；
+    /// 该回调由 intentionalCancelID 消费、不重复安排重连。失败在此计一次：
+    /// 此前不计数，前台挂死每 15 秒取消重连、发现报错快速循环都绕过
+    /// 5 次待命无限重试。后台 pending connect 不走这里（recoverStuckConnection
+    /// 后台直接返回），正常感应挂起等待不受影响；就绪成功时计数清零。
+    private func cancelAndReconnect(_ peripheral: CBPeripheral, reason: String) {
+        consecutiveConnectFailures += 1
+        log("连接看门狗：\(reason)，取消后重连（连续失败第 \(consecutiveConnectFailures) 次）")
+        intentionalCancelID = peripheral.identifier
+        central?.cancelPeripheralConnection(peripheral)
+        cleanupConnection()
+        state = .connecting(peripheral.name ?? namePrefix)
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(0.6))
+            guard let self, !self.isConnected, !self.userDisconnected,
+                  self.peripheral == nil else { return }
+            self.state = .idle  // 否则 scanOrReconnect 因 connecting 直接返回
+            self.scheduleReconnect()
+        }
+    }
+
+    /// 系统蓝牙已连上盒子（如控制中心显示已连接）但本 App 还卡在
+    /// 连接中时，接管该外设对象直接走服务发现，不再等 pending connect。
+    @discardableResult
+    private func adoptSystemConnectedPeripheral(allowSamePeripheral: Bool = true) -> Bool {
+        guard let central, central.state == .poweredOn, !userDisconnected,
+              !isConnected else { return false }
+        let candidates = central.retrieveConnectedPeripherals(withServices: [serviceUUID])
+        let found = candidates.first { $0.identifier == knownPeripheralID }
+            ?? candidates.first { ($0.name ?? "").hasPrefix(namePrefix) }
+        guard let found, found.state == .connected else { return false }
+        if !allowSamePeripheral, peripheral === found { return false }
+        if peripheral === found, rxCharacteristic != nil { return false }
+        peripheral = found
+        found.delegate = self
+        knownPeripheralID = found.identifier
+        rxCharacteristic = nil
+        connectAttemptStartedAt = Date()
+        discoveryAttempts = 0
+        state = .connecting(found.name ?? namePrefix)
+        log("系统已连接盒子 \(found.name ?? namePrefix)，接管连接并发现服务")
+        if let cached = cachedCharacteristics(found), markReady(peripheral: found, characteristics: cached) {
+            return true
+        }
+        startDiscovery(found)
+        scheduleConnectionWatchdog(for: found.identifier)
+        return true
+    }
+
+    private func cachedCharacteristics(_ peripheral: CBPeripheral) -> [CBCharacteristic]? {
+        peripheral.services?
+            .first { $0.uuid == serviceUUID }?
+            .characteristics
+    }
+
+    private func startDiscovery(_ peripheral: CBPeripheral, allServices: Bool = false) {
+        discoveryAttempts += 1
+        peripheral.discoverServices(allServices ? nil : [serviceUUID])
+    }
+
+    /// 特征就绪统一收口：置已连接、启动 RSSI 采样并立即读一次信号，
+    /// 避免「已连接但当前信号未连接」再等下一个采样周期。
+    @discardableResult
+    private func markReady(peripheral: CBPeripheral, characteristics: [CBCharacteristic]) -> Bool {
+        var rx: CBCharacteristic?
+        for characteristic in characteristics {
+            if characteristic.uuid == rxUUID {
+                rx = characteristic
+            } else if characteristic.uuid == txUUID {
+                peripheral.setNotifyValue(true, for: characteristic)
+            }
+        }
+        guard let rx else { return false }
+        rxCharacteristic = rx
+        performHandshakeIfNeeded(peripheral: peripheral, characteristics: characteristics)
+        clearReconnectStandby(resetFailures: true)  // 连接成功，退避计数清零
+        watchdogReconnectID = nil
+        intentionalCancelID = nil
+        lastTXFrameAt = nil  // 看门狗等本连接第一帧状态帧后才启用
+        connectAttemptStartedAt = nil
+        connectionWatchdogTask?.cancel()
+        connectionWatchdogTask = nil
+        state = .connected(peripheral.name ?? namePrefix)
+        log("就绪，可发送命令")
+        startRSSIPolling()
+        peripheral.readRSSI()
+        return true
+    }
+
     /// 以 peripheral.state / central 状态为准重新核对连接状态，纠正 stale 显示。
     /// 背景（2026-12-22 用户截图）：页面显示「已连接」但当前信号「未连接」——
     /// state 只在发现特征时置 connected，之后 onAppear/回前台都因 isConnected
@@ -288,6 +442,13 @@ final class AftermarketBoxKeyService: NSObject, ObservableObject {
             state = .bluetoothOff
             return
         }
+        // 系统已连盒子但本 App 卡连接中（2026-12-26 截图）：先接管，
+        // 不等可能已挂死的 pending connect / 服务发现回调。
+        if !isConnected, !userDisconnected,
+           autoReconnect || proximityEnabled || isConnectingState,
+           adoptSystemConnectedPeripheral() {
+            return
+        }
         guard let peripheral else {
             // 无外设对象却显示已连接/连接中：stale，纠正后按设置重连。
             if isConnected {
@@ -302,9 +463,17 @@ final class AftermarketBoxKeyService: NSObject, ObservableObject {
         case .connected:
             if rxCharacteristic == nil {
                 // 连着但特征没就绪（如状态恢复后）：重新发现服务，别显示已连接。
+                // 有缓存特征直接就绪；发现再挂住由看门狗超时恢复。
                 state = .connecting(peripheral.name ?? namePrefix)
-                peripheral.discoverServices([serviceUUID])
-                log("刷新状态：外设已连接但特征未就绪，重新发现服务")
+                if connectAttemptStartedAt == nil { connectAttemptStartedAt = Date() }
+                if let cached = cachedCharacteristics(peripheral),
+                   markReady(peripheral: peripheral, characteristics: cached) {
+                    log("刷新状态：外设已连接且特征已缓存，直接就绪")
+                } else {
+                    startDiscovery(peripheral)
+                    scheduleConnectionWatchdog(for: peripheral.identifier)
+                    log("刷新状态：外设已连接但特征未就绪，重新发现服务")
+                }
             } else {
                 state = .connected(peripheral.name ?? namePrefix)
                 startRSSIPolling()
@@ -313,7 +482,28 @@ final class AftermarketBoxKeyService: NSObject, ObservableObject {
             }
         case .connecting:
             state = .connecting(peripheral.name ?? namePrefix)
-            log("刷新状态：连接中")
+            let elapsed = connectAttemptStartedAt.map { Date().timeIntervalSince($0) } ?? 0
+            if connectAttemptStartedAt == nil {
+                connectAttemptStartedAt = Date()
+                scheduleConnectionWatchdog(for: peripheral.identifier)
+                log("刷新状态：连接中")
+            } else if elapsed > connectionTimeout,
+                      UIApplication.shared.applicationState == .active {
+                // 前台连接挂死：手动刷新/回前台立即恢复，不再只记日志。
+                log("刷新状态：连接已持续 \(Int(elapsed)) 秒未完成，触发恢复")
+                recoverStuckConnection(id: peripheral.identifier)
+            } else {
+                // 后台连接看门狗触发后任务置 nil 不重挂（后台不取消挂起等待），
+                // 回前台通知时 applicationState 可能仍是 inactive、走不到上面的
+                // 立即恢复：此处补挂看门狗，确保回前台后仍有复核、不静默失效。
+                // 已有看门狗在跑则不重置计时，避免反复刷新推迟超时。
+                if connectionWatchdogTask == nil {
+                    scheduleConnectionWatchdog(for: peripheral.identifier)
+                    log("刷新状态：连接中（已 \(Int(elapsed)) 秒），补挂连接看门狗")
+                } else {
+                    log("刷新状态：连接中（已 \(Int(elapsed)) 秒）")
+                }
+            }
         case .disconnecting, .disconnected:
             let wasConnected = isConnected
             cleanupConnection()
@@ -333,17 +523,28 @@ final class AftermarketBoxKeyService: NSObject, ObservableObject {
             return
         }
         if isConnected { return }
-        if case .connecting = state { return }  // 已在直连挂起，避免重复 connect
+        if isConnectingState {
+            // 已在直连挂起，避免重复 connect；但前台挂死超过时限要恢复，
+            // 不能因 connecting 永久直接返回（2026-12-26 卡连接中）。
+            if let peripheral,
+               let startedAt = connectAttemptStartedAt,
+               Date().timeIntervalSince(startedAt) > connectionTimeout,
+               UIApplication.shared.applicationState == .active {
+                recoverStuckConnection(id: peripheral.identifier)
+            }
+            return
+        }
         if let until = reconnectStandbyUntil {
             if until > Date() { state = .idle; return }  // 退避待命中，定时复检
             reconnectStandbyUntil = nil
         }
         userDisconnected = false
+        if adoptSystemConnectedPeripheral() { return }
         if let id = knownPeripheralID,
            let known = central.retrievePeripherals(withIdentifiers: [id]).first {
             peripheral = known
             known.delegate = self
-            state = .connecting(known.name ?? namePrefix)
+            beginConnectAttempt(known)
             log("直连已知盒子（后台挂起等待出现）…")
             central.connect(known, options: [CBConnectPeripheralOptionNotifyOnConnectionKey: true,
                                               CBConnectPeripheralOptionNotifyOnDisconnectionKey: true])
@@ -429,6 +630,10 @@ final class AftermarketBoxKeyService: NSObject, ObservableObject {
         userDisconnected = true
         clearReconnectStandby(resetFailures: true)
         watchdogReconnectID = nil
+        intentionalCancelID = nil  // 防残留标记吞掉下一次真实断开/失败回调
+        connectionWatchdogTask?.cancel()
+        connectionWatchdogTask = nil
+        connectAttemptStartedAt = nil
         if let peripheral { central?.cancelPeripheralConnection(peripheral) }
         cleanupConnection()
         state = .idle
@@ -444,12 +649,33 @@ final class AftermarketBoxKeyService: NSObject, ObservableObject {
         case lockRetry = "关锁未确认补发"
     }
 
+    /// 远程锁车/解锁成功后同步感应状态机：否则远程锁车后 proximityLocked
+    /// 仍是旧的已开锁，走近判定会以「已是开锁状态」跳过、不发开锁帧，
+    /// 操作记录里也看不到感应开锁（2026-12-26 用户截图）。
+    func syncProximityLockedFromRemote(locked: Bool) {
+        guard proximityLocked != locked else { return }
+        proximityLocked = locked
+        log("远程\(locked ? "锁车" : "解锁")成功，感应锁状态同步为\(locked ? "已上锁" : "已开锁")")
+    }
+
+    /// 感应判定命中但跳过发帧（已是目标状态/冷却/发动机守卫）时也记一条
+    /// 操作记录（结果「已记录」），免得用户只看到感应关锁、找不到感应开锁，
+    /// 无从判断是没触发还是触发后跳过。调用方负责节流（命中刚达标记一次）。
+    private func recordProximitySkip(_ command: Command, detail: String) {
+        // 刚成功发过同方向感应指令时，状态已是目标状态的再次命中不重复记，
+        // 免得每条感应开锁/关锁成功记录后面紧跟一条「未重复发送」。
+        guard !isSameDirectionCoolingDown(command) else { return }
+        OperationHistory.shared.record(.proximity, title: "感应\(command.title)",
+                                       detail: detail, result: .info)
+    }
+
     func send(_ command: Command, reason: SendReason = .manual) {
         guard let peripheral, let rxCharacteristic, isConnected,
               peripheral.state == .connected else {
             log("未连接，无法发送「\(command.title)」")
             OperationHistory.shared.record(reason == .proximityThreshold ? .proximity : .bluetooth,
-                title: "蓝牙\(command.title)", detail: "未连接盒子 · \(reason.rawValue)", result: .failure)
+                title: reason == .proximityThreshold ? "感应\(command.title)" : "蓝牙\(command.title)",
+                detail: "未连接盒子 · \(reason.rawValue)", result: .failure)
             refreshStatus()  // 显示与实际脱节时顺手纠正
             return
         }
@@ -458,7 +684,8 @@ final class AftermarketBoxKeyService: NSObject, ObservableObject {
         guard now.timeIntervalSince(lastCommandAt) > 0.4 else {
             log("发送过快，已忽略「\(command.title)」")
             OperationHistory.shared.record(reason == .proximityThreshold ? .proximity : .bluetooth,
-                title: "蓝牙\(command.title)", detail: "发送过快已忽略 · \(reason.rawValue)", result: .failure)
+                title: reason == .proximityThreshold ? "感应\(command.title)" : "蓝牙\(command.title)",
+                detail: "发送过快已忽略 · \(reason.rawValue)", result: .failure)
             return
         }
         lastCommandAt = now
@@ -780,8 +1007,11 @@ final class AftermarketBoxKeyService: NSObject, ObservableObject {
     /// 状态帧看门狗：已连接且本连接收到过 TX 状态帧、此后超时无帧，
     /// 判定假连接（peripheral.state 仍显示 connected 的那种），断开走重连。
     /// 10 分钟内已因看门狗重连过则只解除启用不重复断，防盒子推帧周期
-    /// 长于超时阈值时断-连循环。
+    /// 长于超时阈值时断-连循环。仅前台执行：后台感应中收到一帧后
+    /// 35 秒无帧就断开重连可能误杀（盒子未必周期推帧），后台跳过不动作，
+    /// 回前台后仍无帧才在采样周期里触发前台重连。
     private func checkTXWatchdog() {
+        guard UIApplication.shared.applicationState == .active else { return }
         guard isConnected, let peripheral, let lastTXFrameAt else { return }
         let silent = Date().timeIntervalSince(lastTXFrameAt)
         guard silent > txWatchdogTimeout else { return }
@@ -858,11 +1088,17 @@ final class AftermarketBoxKeyService: NSObject, ObservableObject {
             let hits = nearCount
             let detail = trendRising && unlockMedian < effectiveUnlockThreshold ? "趋势走近（最新 \(Int(trendSamples.last ?? 0)) dBm 持续上升，中值 \(String(format: "%.1f", unlockMedian))），命中 \(hits)/\(unlockDebounceSamples)" : "中值 \(String(format: "%.1f", unlockMedian)) dBm ≥ 开锁阈值 \(Int(effectiveUnlockThreshold))，命中 \(hits)/\(unlockDebounceSamples)"
             if proximityLocked == false {
-                if hits == unlockDebounceSamples { log("感应判定：走近（\(detail)），已是开锁状态，跳过") }
+                if hits == unlockDebounceSamples {
+                    log("感应判定：走近（\(detail)），已是开锁状态，跳过")
+                    recordProximitySkip(.unlock, detail: "走近判定命中，已是开锁状态，未重复发送")
+                }
                 return
             }
             if isSameDirectionCoolingDown(.unlock) {
-                if hits == unlockDebounceSamples { log("感应判定：走近（\(detail)），同方向冷却中，跳过") }
+                if hits == unlockDebounceSamples {
+                    log("感应判定：走近（\(detail)），同方向冷却中，跳过")
+                    recordProximitySkip(.unlock, detail: "走近判定命中，同方向冷却中，未重复发送")
+                }
                 return
             }
             resetProximityCounters()
@@ -879,6 +1115,7 @@ final class AftermarketBoxKeyService: NSObject, ObservableObject {
                     log("感应判定：走近（\(detail)），车况过期，照常开锁（\(snapshotDescription(snapshot))）")
                 } else if !isLocked && engineRunning {
                     log("感应判定：走近（\(detail)），车辆已开锁且发动机发动中，跳过开锁指令（\(snapshotDescription(snapshot))）")
+                    recordProximitySkip(.unlock, detail: "走近判定命中，车辆已开锁且发动机发动中，未发送")
                     proximityLocked = false  // 已是开锁状态，避免反复判定/刷日志
                     return
                 }
@@ -914,11 +1151,17 @@ final class AftermarketBoxKeyService: NSObject, ObservableObject {
             let hits = farCount
             let detail = "中值 \(String(format: "%.1f", lockMedian)) dBm ≤ 上锁阈值 \(Int(effectiveLockThreshold))，命中 \(hits)/\(lockDebounceSamples)"
             if proximityLocked == true {
-                if hits == lockDebounceSamples { log("感应判定：走远（\(detail)），已是上锁状态，跳过") }
+                if hits == lockDebounceSamples {
+                    log("感应判定：走远（\(detail)），已是上锁状态，跳过")
+                    recordProximitySkip(.lock, detail: "走远判定命中，已是上锁状态，未重复发送")
+                }
                 return
             }
             if isSameDirectionCoolingDown(.lock) {
-                if hits == lockDebounceSamples { log("感应判定：走远（\(detail)），同方向冷却中，跳过") }
+                if hits == lockDebounceSamples {
+                    log("感应判定：走远（\(detail)），同方向冷却中，跳过")
+                    recordProximitySkip(.lock, detail: "走远判定命中，同方向冷却中，未重复发送")
+                }
                 return
             }
             // 发动机守卫（借鉴简车，与开锁判定对称）：新鲜快照显示发动机发动中，
@@ -933,6 +1176,7 @@ final class AftermarketBoxKeyService: NSObject, ObservableObject {
                 if Date().timeIntervalSince(lastEngineGuardLogAt) > 60 {
                     lastEngineGuardLogAt = Date()
                     log("感应判定：走远（\(detail)），但发动机发动中，跳过上锁（\(snapshotDescription(snapshot))）")
+                    recordProximitySkip(.lock, detail: "走远判定命中，发动机发动中，未发送")
                 }
                 return
             }
@@ -947,6 +1191,10 @@ final class AftermarketBoxKeyService: NSObject, ObservableObject {
     private func cleanupConnection() {
         stopRSSIPolling()
         lastTXFrameAt = nil  // 看门狗随连接解除，下个连接收到状态帧后重新启用
+        connectionWatchdogTask?.cancel()
+        connectionWatchdogTask = nil
+        connectAttemptStartedAt = nil
+        discoveryAttempts = 0
         peripheral = nil
         rxCharacteristic = nil
     }
@@ -968,7 +1216,8 @@ extension AftermarketBoxKeyService: CBCentralManagerDelegate {
         Task { @MainActor in
             switch central.state {
             case .poweredOn:
-                if self.proximityEnabled || self.state == .bluetoothOff || self.state == .idle { self.scanOrReconnect() }
+                if self.isConnectingState { self.refreshStatus() }
+                else if self.proximityEnabled || self.state == .bluetoothOff || self.state == .idle { self.scanOrReconnect() }
             case .poweredOff, .unauthorized, .unsupported:
                 self.cleanupConnection()  // 清信号/外设，避免蓝牙关了还挂旧状态
                 self.state = .bluetoothOff
@@ -988,9 +1237,18 @@ extension AftermarketBoxKeyService: CBCentralManagerDelegate {
                 p.delegate = self
                 self.peripheral = p
                 if p.state == .connected {
-                    p.discoverServices([self.serviceUUID])
-                } else if self.proximityEnabled || self.autoReconnect {
                     self.state = .connecting(p.name ?? self.namePrefix)
+                    self.connectAttemptStartedAt = Date()
+                    self.discoveryAttempts = 0
+                    if let cached = self.cachedCharacteristics(p),
+                       self.markReady(peripheral: p, characteristics: cached) {
+                        // 缓存特征直接就绪
+                    } else {
+                        self.startDiscovery(p)
+                        self.scheduleConnectionWatchdog(for: p.identifier)
+                    }
+                } else if self.proximityEnabled || self.autoReconnect {
+                    self.beginConnectAttempt(p)
                     central.connect(p, options: [CBConnectPeripheralOptionNotifyOnConnectionKey: true,
                                                  CBConnectPeripheralOptionNotifyOnDisconnectionKey: true])
                 }
@@ -1011,16 +1269,27 @@ extension AftermarketBoxKeyService: CBCentralManagerDelegate {
             self.knownPeripheralID = peripheral.identifier
             self.peripheral = peripheral
             peripheral.delegate = self
-            self.state = .connecting(name)
+            self.beginConnectAttempt(peripheral)
             central.connect(peripheral, options: nil)
         }
     }
 
     nonisolated func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
         Task { @MainActor in
+            if let current = self.peripheral, current !== peripheral { return }
+            self.peripheral = peripheral
+            peripheral.delegate = self
             self.knownPeripheralID = peripheral.identifier
+            self.state = .connecting(peripheral.name ?? self.namePrefix)
+            self.connectAttemptStartedAt = Date()  // 发现阶段重新计时
+            self.discoveryAttempts = 0
             self.log("已连接，正在发现服务…")
-            peripheral.discoverServices([self.serviceUUID])
+            if let cached = self.cachedCharacteristics(peripheral),
+               self.markReady(peripheral: peripheral, characteristics: cached) {
+                return
+            }
+            self.startDiscovery(peripheral)
+            self.scheduleConnectionWatchdog(for: peripheral.identifier)
         }
     }
 
@@ -1028,6 +1297,12 @@ extension AftermarketBoxKeyService: CBCentralManagerDelegate {
                                     didFailToConnect peripheral: CBPeripheral,
                                     error: Error?) {
         Task { @MainActor in
+            // 看门狗主动取消卡死连接的回调：失败已在取消时计过，不重复计，
+            // 重连已另行安排。
+            if self.intentionalCancelID == peripheral.identifier {
+                self.intentionalCancelID = nil
+                return
+            }
             // 过期回调（旧外设）不能清掉新连接的状态。
             if let current = self.peripheral, current !== peripheral { return }
             self.consecutiveConnectFailures += 1
@@ -1049,6 +1324,12 @@ extension AftermarketBoxKeyService: CBCentralManagerDelegate {
                 self.watchdogReconnectID = nil
                 return
             }
+            // 连接看门狗主动取消的回调：失败已在取消时计过，不重复计，
+            // 重连已另行安排。
+            if self.intentionalCancelID == peripheral.identifier {
+                self.intentionalCancelID = nil
+                return
+            }
             if let current = self.peripheral, current !== peripheral { return }
             let wasConnected = self.isConnected
             self.log("连接断开\(error.map { "：\($0.localizedDescription)" } ?? "")")
@@ -1065,11 +1346,31 @@ extension AftermarketBoxKeyService: CBCentralManagerDelegate {
 extension AftermarketBoxKeyService: CBPeripheralDelegate {
     nonisolated func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
         Task { @MainActor in
+            if let current = self.peripheral, current !== peripheral { return }
             if let error {
-                self.state = .error(error.localizedDescription)
+                // 此前只置 error 就停：页面卡在错误/连接中且不自愈。
+                self.log("发现服务失败：\(error.localizedDescription)")
+                if self.discoveryAttempts < 3 {
+                    self.startDiscovery(peripheral, allServices: self.discoveryAttempts >= 2)
+                    self.scheduleConnectionWatchdog(for: peripheral.identifier)
+                } else {
+                    self.cancelAndReconnect(peripheral, reason: "发现服务多次失败")
+                }
                 return
             }
-            for service in peripheral.services ?? [] where service.uuid == self.serviceUUID {
+            let matched = (peripheral.services ?? []).filter { $0.uuid == self.serviceUUID }
+            guard !matched.isEmpty else {
+                // 按 UUID 过滤发现为空时此前无任何处理，永久卡「连接中」。
+                self.log("未发现盒子服务（第 \(self.discoveryAttempts) 次）")
+                if self.discoveryAttempts < 3 {
+                    self.startDiscovery(peripheral, allServices: self.discoveryAttempts >= 2)
+                    self.scheduleConnectionWatchdog(for: peripheral.identifier)
+                } else {
+                    self.cancelAndReconnect(peripheral, reason: "多次未发现盒子服务")
+                }
+                return
+            }
+            for service in matched {
                 peripheral.discoverCharacteristics([self.rxUUID, self.txUUID, self.randomUUID], for: service)
             }
         }
@@ -1081,28 +1382,26 @@ extension AftermarketBoxKeyService: CBPeripheralDelegate {
         Task { @MainActor in
             if let current = self.peripheral, current !== peripheral { return }
             if let error {
-                self.state = .error(error.localizedDescription)
+                self.log("发现特征失败：\(error.localizedDescription)")
+                if self.discoveryAttempts < 3 {
+                    self.startDiscovery(peripheral, allServices: self.discoveryAttempts >= 2)
+                    self.scheduleConnectionWatchdog(for: peripheral.identifier)
+                } else {
+                    self.cancelAndReconnect(peripheral, reason: "发现特征多次失败")
+                }
                 return
             }
             let characteristics = service.characteristics ?? []
-            for characteristic in characteristics {
-                if characteristic.uuid == self.rxUUID {
-                    self.rxCharacteristic = characteristic
-                } else if characteristic.uuid == self.txUUID {
-                    peripheral.setNotifyValue(true, for: characteristic)
+            guard self.markReady(peripheral: peripheral, characteristics: characteristics) else {
+                self.log("未找到 RX 特征（第 \(self.discoveryAttempts) 次）")
+                if self.discoveryAttempts < 3 {
+                    self.startDiscovery(peripheral, allServices: self.discoveryAttempts >= 2)
+                    self.scheduleConnectionWatchdog(for: peripheral.identifier)
+                } else {
+                    self.cancelAndReconnect(peripheral, reason: "多次未找到 RX 特征")
                 }
-            }
-            guard self.rxCharacteristic != nil else {
-                self.state = .error("未找到 RX 特征")
                 return
             }
-            self.performHandshakeIfNeeded(peripheral: peripheral, characteristics: characteristics)
-            self.clearReconnectStandby(resetFailures: true)  // 连接成功，退避计数清零
-            self.watchdogReconnectID = nil
-            self.lastTXFrameAt = nil  // 看门狗等本连接第一帧状态帧后才启用
-            self.state = .connected(peripheral.name ?? self.namePrefix)
-            self.log("就绪，可发送命令")
-            self.startRSSIPolling()
             // 2410 是认证帧不是状态查询，认证不强制（2026-12-22 实测），连接后不发
         }
     }

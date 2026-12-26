@@ -1951,6 +1951,7 @@ struct VehicleTabView: View {
 private enum ProfileToolDestination: Hashable {
     case recentOperations
     case batteryHistory
+    case storage
 }
 
 struct ProfileTabView: View {
@@ -2258,8 +2259,23 @@ struct ProfileTabView: View {
                                 StudioNavRow(
                                     icon: "car.batteryblock",
                                     iconBg: Color(red: 0.92, green: 0.62, blue: 0.16),
+                                    useBatteryHealthIcon: true,
                                     title: "电瓶健康",
                                     subtitle: "电压历史 · 趋势与健康分析（7 天）",
+                                    theme: theme
+                                )
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+
+                            Divider().overlay(theme.divider).padding(.leading, 58)
+
+                            NavigationLink(value: ProfileToolDestination.storage) {
+                                StudioNavRow(
+                                    icon: "internaldrive.fill",
+                                    iconBg: Color(red: 0.55, green: 0.45, blue: 0.85),
+                                    title: "储存空间",
+                                    subtitle: "App 占用明细 · 清理缓存",
                                     theme: theme
                                 )
                                 .contentShape(Rectangle())
@@ -2339,6 +2355,8 @@ struct ProfileTabView: View {
                     RecentOperationsView()
                 case .batteryHistory:
                     BatteryHistoryView()
+                case .storage:
+                    StorageView()
                 }
             }
             .alert("修改昵称", isPresented: $editingNickname) {
@@ -2414,9 +2432,42 @@ private struct StudioFeatureTile: View {
     }
 }
 
+/// 电瓶健康专属图标：电池轮廓 + 电量填充 + 闪电，比系统小图标更醒目。
+struct BatteryHealthIcon: View {
+    let color: Color
+
+    var body: some View {
+        ZStack {
+            // 电池主体
+            RoundedRectangle(cornerRadius: 3.5)
+                .stroke(color, lineWidth: 1.8)
+                .frame(width: 21, height: 12)
+                .offset(x: -1.5)
+            // 电量填充（约 75%）
+            RoundedRectangle(cornerRadius: 1.8)
+                .fill(color.opacity(0.85))
+                .frame(width: 13, height: 7)
+                .offset(x: -4)
+            // 电池正极帽
+            RoundedRectangle(cornerRadius: 1)
+                .fill(color)
+                .frame(width: 2.5, height: 5.5)
+                .offset(x: 10.2)
+            // 闪电
+            Image(systemName: "bolt.fill")
+                .font(.system(size: 7.5, weight: .black))
+                .foregroundStyle(.white)
+                .offset(x: -1.5)
+        }
+        .frame(width: 26, height: 16)
+        .accessibilityHidden(true)
+    }
+}
+
 struct StudioNavRow: View {
     let icon: String
     let iconBg: Color
+    var useBatteryHealthIcon: Bool = false
     let title: String
     let subtitle: String
     let theme: StudioTheme
@@ -2427,9 +2478,13 @@ struct StudioNavRow: View {
                 RoundedRectangle(cornerRadius: 8)
                     .fill(iconBg.opacity(0.15))
                     .frame(width: 32, height: 32)
-                Image(systemName: icon)
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(iconBg)
+                if useBatteryHealthIcon {
+                    BatteryHealthIcon(color: iconBg)
+                } else {
+                    Image(systemName: icon)
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(iconBg)
+                }
             }
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)

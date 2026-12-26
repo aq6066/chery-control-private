@@ -638,6 +638,9 @@ final class AppModel: ObservableObject {
                 if action == .airOn { rememberClimate(temperature: temperature, minutes: minutes, vin: car.vin) }
                 banner = .success("\(action.title)成功 · \(car.shortVIN)")
                 OperationHistory.shared.record(.control, title: action.title, detail: car.shortVIN, result: .success)
+                if action == .lock || action == .unlock {
+                    AftermarketBoxKeyService.shared.syncProximityLockedFromRemote(locked: action == .lock)
+                }
                 UINotificationFeedbackGenerator().notificationOccurred(.success)
                 await refreshSelectedState()
                 scheduleBannerDismiss()
